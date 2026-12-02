@@ -27,6 +27,10 @@ dotnet build .\PVZCard.Coop.Windows.csproj -c Release '-p:GameRoot=C:\Games\PVZC
 
 依赖脚本会下载并校验固定版本的 libdatachannel。已有上游 ZIP 时，可用 `-ArchivePath` 指向该文件。构建输出位于 `bin/Release/netstandard2.1/`，把输出中的 `PVZCard.Coop.Windows.dll` 和整个 `p2p` 目录放入 `BepInEx/plugins/PVZCardCoop/`。Windows 上的 WebRTC 原生库需要 x64 Visual C++ 运行库。
 
+## 项目撰稿人
+
+- **ZuoZheGieGie（ZuoZh）** 编写了原版 PVZCard 局域网联机补丁，为本项目提供了房间连接与联机同步的基础代码。[GitHub 主页](https://github.com/ZuoZheGieGie)
+
 ## 许可
 
-联机插件源码采用 [MIT 许可](LICENSE.txt)，保留上游联机补丁作者 ZuoZheGieGie（ZuoZh）的版权声明。P2P 组件遵循 [libdatachannel 及其依赖的原许可](p2p/第三方组件.txt)。游戏本体、游戏程序集和素材由使用者自行取得，权利归各自权利人所有。
+联机插件源码采用 [MIT 许可](LICENSE.txt)。P2P 组件遵循 [libdatachannel 及其依赖的原许可](p2p/第三方组件.txt)。游戏本体、游戏程序集和素材由使用者自行取得，权利归各自权利人所有。
