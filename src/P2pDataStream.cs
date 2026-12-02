@@ -1,0 +1,97 @@
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using static PVZCard.Coop.P2pNative;
+
+namespace PVZCard.Coop;
+
+internal sealed class P2pDataStream : Stream
+{
+    internal const int ChunkSize = 16 * 1024;
+    private const int MaxQueuedBytes = 8 * 1024 * 1024;
+    private readonly object channelGate = new();
+    private readonly byte[] received = new byte[ChunkSize];
+    private int channel;
+    private int pendingOffset, pendingCount;
+
+    internal P2pDataStream(int channel) => this.channel = channel;
+
+    public override bool CanRead => Volatile.Read(ref channel) >= 0;
+    public override bool CanWrite => CanRead;
+    public override bool CanSeek => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        if (count == 0) return 0;
+        while (pendingCount == 0)
+        {
+            lock (channelGate)
+            {
+                if (channel < 0) return 0;
+                int length = received.Length;
+                int result = rtcReceiveMessage(channel, received, ref length);
+                if (result == 0 && length > 0)
+                {
+                    pendingOffset = 0;
+                    pendingCount = length;
+                    break;
+                }
+                if (rtcIsClosed(channel)) return 0;
+                if (result != Unavailable) throw new IOException("P2P 数据通道接收出错");
+            }
+            Thread.Sleep(3);
+        }
+        int copied = Math.Min(count, pendingCount);
+        Buffer.BlockCopy(received, pendingOffset, buffer, offset, copied);
+        pendingOffset += copied;
+        pendingCount -= copied;
+        return copied;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        lock (channelGate)
+        {
+            if (channel < 0 || !rtcIsOpen(channel)) throw new IOException("P2P 数据通道已关闭");
+            if (rtcGetBufferedAmount(channel) > MaxQueuedBytes - count)
+                throw new IOException("P2P 发送队列超限");
+            var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+            try
+            {
+                while (count > 0)
+                {
+                    int length = Math.Min(ChunkSize, count);
+                    if (rtcSendMessage(channel, IntPtr.Add(pinned.AddrOfPinnedObject(), offset), length) < 0)
+                        throw new IOException("P2P 数据通道发送失败");
+                    offset += length;
+                    count -= length;
+                }
+            }
+            finally { pinned.Free(); }
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        lock (channelGate)
+        {
+            if (channel >= 0)
+            {
+                rtcDeleteDataChannel(channel);
+                Volatile.Write(ref channel, -1);
+            }
+        }
+        base.Dispose(disposing);
+    }
+
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+}

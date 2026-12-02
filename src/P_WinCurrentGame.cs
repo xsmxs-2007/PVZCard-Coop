@@ -1,0 +1,52 @@
+using System;
+using Game.Scene.Battle;
+using HarmonyLib;
+
+namespace PVZCard.Coop;
+
+[HarmonyPatch(typeof(GameProgressManager), "WinCurrentGame")]
+internal static class P_WinCurrentGame
+{
+	private static bool Prefix()
+	{
+		try
+		{
+			CoopSession i = CoopSession.I;
+			if (!i.RunActive || !i.InBattle)
+			{
+				return true;
+			}
+			if (!i.CfgAutoWinAll && !i.ForceWinGate)
+			{
+				i.OnWinDeferred();
+				return false;
+			}
+			i.OnLocalWin();
+			if (i.IsHost)
+			{
+				i.MaybeAllWon();
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Error("win gate: " + ex);
+		}
+		return true;
+	}
+
+	private static void Postfix()
+	{
+		try
+		{
+			CoopSession i = CoopSession.I;
+			if (!i.PendingWin)
+			{
+				i.OnLocalWin();
+			}
+		}
+		catch (Exception ex)
+		{
+			Log.Error("win patch: " + ex);
+		}
+	}
+}

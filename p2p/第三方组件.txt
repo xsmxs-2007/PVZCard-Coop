@@ -1,0 +1,7 @@
+datachannel.dll 为 libdatachannel v0.25.0 的官方 Windows x64 预编译文件。本包按原样分发。
+DLL SHA-256 2c80edaf1900e09d62a8cc71c5495f91c2a2b4606565a49b4c0c248ddf5bf2bc
+
+发行包 https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0
+对应源码（含依赖的固定提交） https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0
+如需取得完整源码，从该标签执行带递归子模块的克隆。
+本目录随附上游发行包中的 libdatachannel、libjuice、libsrtp、OpenSSL 和 usrsctp 许可。

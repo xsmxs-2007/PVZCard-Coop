@@ -1,0 +1,14 @@
+**/bin/
+**/obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+*.zip
+*.apk
+*.exe
+*.dll
+/BepInEx/
+/PVZCard_Data/
+/PVZCard_Windows*/
