@@ -29,7 +29,7 @@ dotnet build .\PVZCard.Coop.Windows.csproj -c Release '-p:GameRoot=C:\Games\PVZC
 
 ## 项目撰稿人
 
-- **ZuoZheGieGie（ZuoZh）** 编写了原版 PVZCard 局域网联机补丁，为本项目提供了房间连接与联机同步的基础代码。[GitHub 主页](https://github.com/ZuoZheGieGie)
+- **ZuoZheGieGie（ZuoZh）** 编写了原版 PVZCard 局域网联机补丁，为本项目提供了房间连接与联机同步的基础代码。[GitHub 主页](https://github.com/ZuoZheGieGie) · [原版发布记录](docs/upstream/pvzcard-lan-coop-2.2.0-2.2.1.txt)
 
 ## 许可
 
