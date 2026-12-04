@@ -226,20 +226,18 @@ public static partial class CoopUI
 
     private static Rect Centered(float w, float h) => new((Width - w) / 2, (Height - h) / 2, w, h);
 
-    private static void Shade() => Fill(new Rect(0, 0, Width, Height), new Color(.12f, .17f, .11f, .67f));
+    private static void Shade() => Fill(new Rect(0, 0, Width, Height), new Color(.08f, .08f, .13f, .60f));
 
     private static void PanelShell(Rect box, string title, bool small = false)
     {
-        Frame(new Rect(box.x + 4, box.y + 7, box.width, box.height), Surface.Inset);
+        if (!small) Frame(new Rect(box.x + 4, box.y + 7, box.width, box.height), Surface.Inset);
         Frame(box, Surface.Stone);
-        var header = new Rect(box.x + 4, box.y + 4, box.width - 8, small ? 34 : 52);
-        Frame(header, Surface.Header);
-        var slash = new Rect(header.x + 12, header.center.y - 8, 6, 16);
-        Fill(slash, Moss);
-        var text = new Rect(header.x + 26, header.y, header.width - 90, header.height - 2);
-        var size = small ? 18 : 27;
-        Label(new Rect(text.x + 1, text.y + 2, text.width, text.height), title, size, Ink, bold: true);
-        Label(text, title, size, Cream, bold: true);
+        float padding = small ? 13 : 26;
+        float height = small ? 38 : 59;
+        var titleArea = new Rect(box.x + padding, box.y + 3, box.width - padding - 58, height);
+        Outlined(titleArea, title, small ? 20 : 32, align: TextAnchor.MiddleLeft);
+        if (box.height > 42)
+            Fill(new Rect(box.x + padding, box.y + height, box.width - padding * 2, 1), new Color(1, 1, 1, .22f));
     }
 
     private static string Short(string text, int max) =>
@@ -290,7 +288,7 @@ public static partial class CoopUI
             {
                 Vector2 local = box.position + (pointer - box.position) / zoom;
                 bool onGrip = foldable && !folded && grip.Contains(local);
-                bool onHeader = new Rect(box.x + 5, box.y + 4, box.width - 50, foldable ? 34 : 52).Contains(local);
+                bool onHeader = new Rect(box.x + 5, box.y + 4, box.width - 62, foldable ? 38 : 56).Contains(local);
                 if (onGrip || onHeader)
                 {
                     capturedPanel = this;

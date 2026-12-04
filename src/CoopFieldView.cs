@@ -16,6 +16,7 @@ namespace PVZCard.Coop;
 public static partial class CoopUI
 {
     private static readonly System.Reflection.FieldInfo NodeFrame = AccessTools.Field(typeof(MapNodeEntity), "meshRenderer");
+    private static readonly System.Reflection.FieldInfo ButtonRestScale = AccessTools.Field(typeof(ButtonScale), "baseScale");
     private static readonly Dictionary<(int Layer, int Node), Renderer> VoteNodes = new();
     private static readonly List<Rect> voteLabels = new(CoopSession.MaxPlayers);
     private static readonly List<(string Name, Color Color, float Width)> voteNames = new(CoopSession.MaxPlayers);
@@ -23,6 +24,7 @@ public static partial class CoopUI
     private static float refreshMapAt;
     private static TMP_Text mapCaption;
     private static RectTransform mapSettingsButton;
+    private static Vector3 mapSettingsRestScale;
     private static float nextToolbarLookup;
     private static string requestedDeck;
     private static string requestedDeckName;
@@ -53,35 +55,36 @@ public static partial class CoopUI
         if (session.Players.Count == 0) return;
         var localPlayer = session.LocalPlayer;
         bool spectating = CoopSpectator.Visible;
-        var box = Team.Draw(new Rect(16, 145, 247, session.Players.Count * 70 + 62),
-            "联机队伍", 224, 375, true, out var previous);
+        var box = Team.Draw(new Rect(15, 199, 256, session.Players.Count * 62 + 57),
+            "联机队伍", 223, 363, true, out var previous);
         try
         {
             if (box.width <= 0) return;
             for (int index = 0; index < session.Players.Count; index++)
             {
                 var player = session.Players[index];
-                var card = new Rect(box.x + 8, box.y + 43 + index * 70, box.width - 16, 67);
+                var card = new Rect(box.x + 8, box.y + 43 + index * 62, box.width - 16, 59);
                 bool selected = spectating ? player.id == CoopSpectator.Target : player == localPlayer;
-                Frame(card, selected ? Surface.Green : Surface.Paper);
-                Swatch(new Rect(card.x + 8, card.y + 9, 14, 14), ColorUtil.Of(index));
+                Frame(card, selected ? Surface.Header : Surface.Inset);
+                if (selected) Fill(new Rect(card.x + 4, card.y + 8, 2, card.height - 16), ColorUtil.Of(index));
+                Swatch(new Rect(card.x + 10, card.y + 8, 12, 12), ColorUtil.Of(index));
                 var state = PlayerStatus(session, player);
-                float nameWidth = card.width - (string.IsNullOrEmpty(state) ? 40 : 83);
-                Label(new Rect(card.x + 29, card.y + 2, nameWidth, 24),
-                    Short(player.name, Mathf.Max(3, Mathf.FloorToInt(nameWidth / 16))), 16, Ink, bold: true);
+                float nameWidth = card.width - (string.IsNullOrEmpty(state) ? 40 : 92);
+                Outlined(new Rect(card.x + 29, card.y, nameWidth, 25),
+                    Short(player.name, Mathf.Max(3, Mathf.FloorToInt(nameWidth / 16))), 16, align: TextAnchor.MiddleLeft);
                 if (!string.IsNullOrEmpty(state))
-                    Label(new Rect(card.x + 29, card.y + 2, card.width - 39, 24),
-                        state, 12, Ink, TextAnchor.MiddleRight);
+                    Label(new Rect(card.xMax - 58, card.y, 50, 25), state, 12,
+                        player.dead || !player.connected ? Danger : Moss, TextAnchor.MiddleRight);
                 string san = player.maxSan > 0 ? $"{Mathf.Max(0, player.san)}/{player.maxSan}" : "—";
-                Label(new Rect(card.x + 29, card.y + 24, 95, 19), $"SAN {san}", 13,
-                    player.dead || (player.maxSan > 0 && player.san <= 5) ? new Color32(139, 46, 21, 255) : Ink);
-                Label(new Rect(card.x + 105, card.y + 24, card.width - 157, 19), $"金 {player.money}", 13, Ink);
-                float y = card.y + 41;
-                if (Button(new Rect(card.x + 8, y, 66, 22), "卡组", Surface.Neutral, player.connected, 13))
+                Label(new Rect(card.x + 10, card.y + 25, 104, 13), $"SAN {san}", 13,
+                    player.dead || (player.maxSan > 0 && player.san <= 5) ? Danger : Muted);
+                Label(new Rect(card.x + 125, card.y + 25, 97, 13), $"金币 {player.money}", 13, Coin, TextAnchor.MiddleRight);
+                float y = card.y + 39;
+                if (Button(new Rect(card.x + 8, y, 70, 18), "卡组", Surface.Neutral, player.connected, 13))
                     RequestDeck(session, player);
-                if (Button(new Rect(card.x + 82, y, 66, 22), "遗物", Surface.Neutral, player.connected, 13))
+                if (Button(new Rect(card.x + 85, y, 70, 18), "遗物", Surface.Neutral, player.connected, 13))
                     RequestInspection(session, player, true);
-                var action = new Rect(card.x + 156, y, 66, 22);
+                var action = new Rect(card.x + 162, y, 70, 18);
                 if (spectating && player == localPlayer)
                 {
                     bool enabled = GUI.enabled;
@@ -102,19 +105,19 @@ public static partial class CoopUI
 
     private static void DrawBattleReport(CoopSession session)
     {
-        var box = Report.Draw(new Rect(Width - 253, 145, 237, session.Players.Count * 24 + 150),
-            "战斗统计", 213, 375, true, out var previous);
+        var box = Report.Draw(new Rect(Width - 260, 188, 245, session.Players.Count * 24 + 141),
+            "战斗统计", 213, 364, true, out var previous);
         try
         {
             if (box.width <= 0) return;
             int hp = SharedEnemies.CurrentHp(), maxHp = SharedEnemies.BattleMaxHp;
-            var area = new Rect(box.x + 10, box.y + 45, box.width - 20, 57);
-            Frame(area, Surface.Paper);
-            Label(new Rect(area.x + 10, area.y + 4, 95, 26), "敌方剩余血量", 14, Ink, bold: true);
-            Label(new Rect(area.x + 104, area.y + 4, area.width - 114, 26),
-                maxHp <= 0 ? "—" : $"{hp} / {maxHp}", 15, Ink, TextAnchor.MiddleRight, true);
-            Meter(new Rect(area.x + 8, area.y + 32, area.width - 16, 17),
-                maxHp > 0 ? (float)hp / maxHp : 0, new Color32(192, 98, 66, 255));
+            var area = new Rect(box.x + 11, box.y + 45, box.width - 22, 50);
+            Frame(area, Surface.Inset);
+            Label(new Rect(area.x + 8, area.y + 2, 94, 25), "敌方剩余血量", 14, Muted, bold: true);
+            Label(new Rect(area.x + 104, area.y + 2, area.width - 112, 25),
+                maxHp <= 0 ? "—" : $"{hp} / {maxHp}", 16, Cream, TextAnchor.MiddleRight, true);
+            Meter(new Rect(area.x + 7, area.y + 28, area.width - 14, 16),
+                maxHp > 0 ? (float)hp / maxHp : 0, new Color32(234, 104, 108, 255));
 
             var ranking = session.Players.OrderByDescending(player => player.damage);
             Label(new Rect(area.x, area.yMax + 3, area.width, 25), "本场伤害排行", 15, Cream, bold: true);
@@ -147,9 +150,9 @@ public static partial class CoopUI
             : session.Executing ? "僵尸回合"
             : session.CfgSyncTurn ? $"第 {session.LocalTurn + 1} 回合  ·  已结束 {ready}/{active}"
             : $"第 {session.LocalTurn + 1} 回合";
-        var strip = new Rect((Width - 348) / 2, 30, 348, 40);
-        Frame(strip, session.LocalDead ? Surface.Inset : Surface.Header);
-        Label(strip, status, 17, session.LocalDead ? Danger : Cream, TextAnchor.MiddleCenter, true);
+        var strip = new Rect((Width - 310) / 2, 12, 310, 35);
+        Frame(strip, Surface.Inset);
+        Outlined(strip, status, 18, session.LocalDead ? Danger : Cream);
         if (session.IsClient && session.LocalReady && !session.Executing && !session.LocalDead && !session.LocalWon)
         {
             var sync = new Rect(strip.center.x - 90, strip.yMax + 4, 180, 30);
@@ -293,13 +296,12 @@ public static partial class CoopUI
     {
         var panel = MapToolbarRect();
         CapturePointer(panel);
-        Frame(panel, Surface.Stone);
-        float buttonHeight = panel.height - 10;
         if (CoopPaint.Enabled)
         {
-            ToggleTool(new Rect(panel.x + 6, panel.y + 5, 70, buttonHeight), "画笔", CoopPaint.Tool.Pen);
-            ToggleTool(new Rect(panel.x + 80, panel.y + 5, 70, buttonHeight), "橡皮", CoopPaint.Tool.Eraser);
-            if (Button(new Rect(panel.x + 154, panel.y + 5, 67, buttonHeight), "清空", enabled: CoopPaint.StrokeCount > 0, size: 15))
+            ToggleTool(new Rect(panel.x, panel.y, 99, panel.height), "画笔", CoopPaint.Tool.Pen);
+            ToggleTool(new Rect(panel.x + 105, panel.y, 99, panel.height), "橡皮", CoopPaint.Tool.Eraser);
+            if (Button(new Rect(panel.x + 210, panel.y, 99, panel.height), "清空", Surface.MapTool,
+                CoopPaint.StrokeCount > 0, 23))
                 CoopPaint.ClearAll(true);
         }
         int voters = 0, online = 0;
@@ -309,24 +311,36 @@ public static partial class CoopUI
             online++;
             if (player.voteLayer >= 0) voters++;
         }
-        Label(new Rect(panel.x + 227, panel.y, 116, panel.height), $"投票 {voters}/{online}", 16, Cream,
-            TextAnchor.MiddleCenter, true);
+        var tally = new Rect(panel.xMax - 135, panel.y + 4, 135, panel.height - 8);
+        Frame(tally, Surface.Inset);
+        Outlined(tally, $"投票 {voters}/{online}", 19);
     }
 
     private static Rect MapToolbarRect()
     {
-        const float width = 354;
+        float width = CoopPaint.Enabled ? 451 : 135;
         if (!mapSettingsButton && Time.unscaledTime >= nextToolbarLookup)
         {
             nextToolbarLookup = Time.unscaledTime + .5f;
             mapSettingsButton = GameObject.Find("UI_TestPanel/Setting")?.GetComponent<RectTransform>();
+            if (mapSettingsButton)
+            {
+                var animation = mapSettingsButton.GetComponent<ButtonScale>();
+                mapSettingsRestScale = animation && ButtonRestScale?.GetValue(animation) is Vector3 restScale
+                    ? restScale : mapSettingsButton.localScale;
+                UseMapButton(mapSettingsButton.GetComponent<UnityEngine.UI.Image>()?.sprite);
+                UseGameFont(mapSettingsButton.GetComponentInChildren<TMP_Text>());
+            }
         }
         if (!mapSettingsButton) return new Rect((Width - width) / 2, 5, width, 46);
         var canvas = mapSettingsButton.GetComponentInParent<Canvas>();
         var camera = canvas && canvas.renderMode != RenderMode.ScreenSpaceOverlay ? canvas.worldCamera : null;
+        // Keep the live layout and canvas scale while excluding the settings button's hover animation.
+        var layout = Matrix4x4.TRS(mapSettingsButton.localPosition, mapSettingsButton.localRotation, mapSettingsRestScale);
+        if (mapSettingsButton.parent) layout = mapSettingsButton.parent.localToWorldMatrix * layout;
         var native = mapSettingsButton.rect;
-        var top = RectTransformUtility.WorldToScreenPoint(camera, mapSettingsButton.TransformPoint(new Vector2(native.xMax, native.yMax)));
-        var bottom = RectTransformUtility.WorldToScreenPoint(camera, mapSettingsButton.TransformPoint(new Vector2(native.xMax, native.yMin)));
+        var top = RectTransformUtility.WorldToScreenPoint(camera, layout.MultiplyPoint3x4(new Vector3(native.xMax, native.yMax)));
+        var bottom = RectTransformUtility.WorldToScreenPoint(camera, layout.MultiplyPoint3x4(new Vector3(native.xMax, native.yMin)));
         var x = Mathf.Min(top.x / scale + 6, Width - width - 4);
         return new Rect(x, (Screen.height - top.y) / scale, width, (top.y - bottom.y) / scale);
     }
@@ -334,7 +348,7 @@ public static partial class CoopUI
     private static void ToggleTool(Rect rect, string text, CoopPaint.Tool tool)
     {
         var selected = CoopPaint.Current == tool;
-        if (Button(rect, text, selected ? Surface.Gold : Surface.Neutral, size: 15))
+        if (Button(rect, text, selected ? Surface.MapSelected : Surface.MapTool, size: 23))
             CoopPaint.Current = selected ? CoopPaint.Tool.None : tool;
     }
 

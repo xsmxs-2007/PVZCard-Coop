@@ -25,6 +25,8 @@ public class Peer
 
 	public bool IsHostPeer;
 
+	internal bool MobileWaves;
+
 	public bool Alive => _alive;
 
 	public event Action<Peer, string> Message;

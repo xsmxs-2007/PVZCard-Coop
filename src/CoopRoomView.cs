@@ -7,10 +7,13 @@ namespace PVZCard.Coop;
 
 public static partial class CoopUI
 {
+    private enum LobbyTab { Nearby, Address, P2p }
+
     private static string playerName;
     private static string directIP;
     private static string directPort = "47778";
     private static Vector2 roomScroll;
+    private static LobbyTab lobbyTab;
     private static bool confirmLeave;
     private static bool p2pPanel;
 
@@ -20,109 +23,133 @@ public static partial class CoopUI
     {
         Shade();
         var original = GUI.enabled;
-        var showConfirmation = confirmLeave || session.HasPendingLoad;
+        bool showConfirmation = confirmLeave || session.HasPendingLoad;
         try
         {
             GUI.enabled = original && !showConfirmation && !session.Reconnecting && !session.RunOverVisible;
-            var window = Lobby.Draw(Centered(836, 550), "联机大厅", 836, 836, false, out _);
-            if (Button(new Rect(window.xMax - 54, window.y + 12, 41, 34), "×")) LobbyOpen = false;
+            bool browsing = session.Mode == CoopMode.None;
+            var window = Lobby.Draw(Centered(848, 520), browsing ? "联机大厅" : Short(session.RoomName ?? "联机房间", 21),
+                848, 848, false, out _);
+            if (Button(new Rect(window.xMax - 55, window.y + 15, 36, 34), "×", size: 22)) LobbyOpen = false;
 
-            var left = new Rect(window.x + 18, window.y + 72, 505, 402);
-            var right = new Rect(left.xMax + 13, left.y, 282, left.height);
-            if (session.Mode == CoopMode.None)
-                DrawBrowser(session, left, right);
-            else
-                DrawRoom(session, left, right);
-
-            var status = new Rect(window.x + 18, window.yMax - 59, 800, 41);
-            Frame(status, Surface.Inset);
-            bool error = !string.IsNullOrEmpty(session.LastError);
-            var message = error ? session.LastError : session.Status;
-            Label(new Rect(status.x + 12, status.y, status.width - 94, status.height),
-                Short(message, 47), 15, error ? Danger : Cream);
-            Label(new Rect(status.xMax - 72, status.y, 61, status.height),
-                "F8 关闭", 13, Muted, TextAnchor.MiddleRight);
+            var content = new Rect(window.x + 26, window.y + 72, window.width - 52, 360);
+            var footer = new Rect(content.x, window.yMax - 66, content.width, 45);
+            if (browsing) DrawBrowser(session, content, footer);
+            else DrawRoom(session, content, footer);
         }
         finally { GUI.enabled = original; }
         if (showConfirmation) DrawConfirmation(session);
     }
 
-    private static void DrawBrowser(CoopSession session, Rect list, Rect actions)
+    private static void DrawBrowser(CoopSession session, Rect area, Rect footer)
     {
-        Frame(list, Surface.Inset);
-        Frame(actions, Surface.Paper);
-        Label(new Rect(list.x + 16, list.y + 5, 160, 36), "附近的房间", 21, bold: true);
-        Label(new Rect(list.xMax - 153, list.y + 7, 132, 32),
-            $"{session.KnownRooms.Count} 个房间", 15, Muted, TextAnchor.MiddleRight);
         bool canJoin = SceneSwitcher.Instance == null || SceneSwitcher.Instance.CurrentSceneType == SceneType.Start;
-        if (session.KnownRooms.Count == 0)
-        {
-            Label(new Rect(list.x + 18, list.y + 112, list.width - 36, 38),
-                "正在寻找局域网房间", 21, Cream, TextAnchor.MiddleCenter, true);
-            Label(new Rect(list.x + 20, list.y + 150, list.width - 40, 34),
-                "搜索不到时，可以填写房主地址直接连接。", 16, Muted, TextAnchor.MiddleCenter);
-        }
-        else
-        {
-            var view = new Rect(list.x + 11, list.y + 48, list.width - 22, list.height - 59);
-            float rowWidth = view.width - 17;
-            roomScroll = GUI.BeginScrollView(view, roomScroll,
-                new Rect(0, 0, rowWidth, session.KnownRooms.Count * 62));
-            try
-            {
-                for (int index = 0; index < session.KnownRooms.Count; index++)
-                {
-                    var room = session.KnownRooms[index];
-                    float y = index * 62;
-                    var card = new Rect(0, y, rowWidth, 55);
-                    Frame(card, Surface.Neutral);
-                    Label(new Rect(13, y + 3, rowWidth - 152, 26), Short(room.room, 18), 17, bold: true);
-                    Label(new Rect(13, y + 27, rowWidth - 152, 22),
-                        $"{room.ip} : {room.port}   ·   {room.count}/{room.max}", 14, Muted);
-                    bool available = room.state == "lobby" && room.count < room.max;
-                    string caption = room.count >= room.max ? "满员" : available ? "加入" : "已开局";
-                    if (Button(new Rect(rowWidth - 98, y + 8, 88, 38), caption, Surface.Green, canJoin && available))
-                        Connect(session, room.ip, room.port);
-                }
-            }
-            finally { GUI.EndScrollView(); }
-        }
+        Label(new Rect(area.x, area.y, 130, 38), "玩家昵称", 22, bold: true);
+        playerName = Field(new Rect(area.x + 133, area.y, 315, 38), playerName, 16);
 
-        float x = actions.x + 14, yTop = actions.y + 10, w = actions.width - 28;
-        Label(new Rect(x, yTop, w, 28), "你的名字", 17, Ink, bold: true);
-        playerName = Field(new Rect(x, yTop + 32, w, 38), playerName, 16);
-        if (Button(new Rect(x, yTop + 84, w, 47), "创建房间", Surface.Green, canJoin, 20))
+        float tabY = area.y + 59, tabWidth = (area.width - 16) / 3;
+        DrawLobbyTab(new Rect(area.x, tabY, tabWidth, 43), "附近房间", LobbyTab.Nearby);
+        DrawLobbyTab(new Rect(area.x + tabWidth + 8, tabY, tabWidth, 43), "地址加入", LobbyTab.Address);
+        DrawLobbyTab(new Rect(area.xMax - tabWidth, tabY, tabWidth, 43), "P2P 加入", LobbyTab.P2p);
+
+        var body = new Rect(area.x, tabY + 53, area.width, area.yMax - tabY - 53);
+        Frame(body, Surface.Inset);
+        switch (lobbyTab)
+        {
+            case LobbyTab.Nearby:
+                DrawNearbyRooms(session, body, canJoin);
+                break;
+            case LobbyTab.Address:
+                DrawAddressJoin(session, body, canJoin);
+                break;
+            case LobbyTab.P2p:
+                Label(new Rect(body.x + 24, body.y + 20, body.width - 48, 40), "与外网队友交换邀请和应答", 25, bold: true);
+                Label(new Rect(body.x + 25, body.y + 73, body.width - 50, 32),
+                    "先向房主索取邀请，配对成功后会自动进入房间。", 18, Muted);
+                if (Button(new Rect(body.xMax - 249, body.yMax - 67, 224, 42), "打开 P2P 配对", Surface.Green, canJoin, 19))
+                {
+                    RememberName();
+                    p2pPanel = true;
+                }
+                break;
+        }
+        DrawRoomStatus(session, new Rect(footer.x, footer.y, footer.width - 234, footer.height),
+            canJoin ? null : "请回主菜单创建或加入房间");
+        var createStyle = lobbyTab == LobbyTab.Nearby ? Surface.Green : Surface.Neutral;
+        if (Button(new Rect(footer.xMax - 220, footer.y, 220, footer.height), "创建房间", createStyle, canJoin, 23))
         {
             RememberName();
             session.LastError = "";
             session.HostRoom();
         }
-        Fill(new Rect(x + 4, yTop + 149, w - 8, 1), new Color(.35f, .3f, .18f, .40f));
-        Label(new Rect(x, yTop + 159, w, 31), "直接连接", 20, Ink, bold: true);
-        Label(new Rect(x, yTop + 193, 165, 24), "房主 IP", 15, Ink);
-        Label(new Rect(x + 185, yTop + 193, 64, 24), "端口", 15, Ink);
-        directIP = Field(new Rect(x, yTop + 220, 176, 38), directIP, 64);
-        directPort = Field(new Rect(x + 183, yTop + 220, w - 183, 38), directPort, 5);
-        if (Button(new Rect(x, yTop + 269, w, 43), "加入房间", Surface.Green, canJoin))
+    }
+
+    private static void DrawLobbyTab(Rect rect, string text, LobbyTab tab)
+    {
+        bool selected = lobbyTab == tab;
+        if (Button(rect, text, selected ? Surface.Header : Surface.Inset, size: 20)) lobbyTab = tab;
+        if (selected) Fill(new Rect(rect.x + 19, rect.yMax - 5, rect.width - 38, 3), Moss);
+    }
+
+    private static void DrawNearbyRooms(CoopSession session, Rect area, bool canJoin)
+    {
+        float x = area.x + 20;
+        Label(new Rect(x, area.y + 5, 300, 35), "房间", 17, Muted);
+        Label(new Rect(area.xMax - 252, area.y + 5, 106, 35), "人数", 17, Muted, TextAnchor.MiddleCenter);
+        Fill(new Rect(x, area.y + 41, area.width - 40, 1), new Color(1, 1, 1, .16f));
+        if (session.KnownRooms.Count == 0)
         {
-            string address = directIP?.Trim();
-            string port = directPort;
-            int colon = address?.LastIndexOf(':') ?? -1;
-            if (colon > 0 && (colon == address.IndexOf(':') || address[colon - 1] == ']'))
+            Outlined(new Rect(x, area.y + 65, area.width - 40, 56), "正在寻找局域网房间", 26);
+            Label(new Rect(x, area.y + 128, area.width - 40, 32),
+                "已知房主地址时，可切换到「地址加入」。", 17, Muted, TextAnchor.MiddleCenter);
+            return;
+        }
+
+        var view = new Rect(x, area.y + 48, area.width - 37, area.height - 58);
+        float width = view.width - 15;
+        roomScroll = GUI.BeginScrollView(view, roomScroll, new Rect(0, 0, width, session.KnownRooms.Count * 54));
+        try
+        {
+            for (int index = 0; index < session.KnownRooms.Count; index++)
             {
-                port = address.Substring(colon + 1);
-                address = address.Substring(0, colon).Trim('[', ']');
+                var room = session.KnownRooms[index];
+                float y = index * 54;
+                bool available = room.state == "lobby" && room.count < room.max;
+                Frame(new Rect(0, y, width, 51), Surface.Stone);
+                Label(new Rect(14, y + 1, width - 250, 28), Short(room.room, 22), 20, bold: true);
+                Label(new Rect(14, y + 28, width - 250, 20), $"{room.ip}  ·  {room.port}", 14, Muted);
+                Label(new Rect(width - 232, y, 106, 51), $"{room.count}/{room.max}", 19, Cream, TextAnchor.MiddleCenter);
+                string caption = room.count >= room.max ? "满员" : available ? "加入" : "已开局";
+                if (Button(new Rect(width - 115, y + 6, 105, 39), caption, Surface.Green, canJoin && available, 19))
+                    Connect(session, room.ip, room.port);
             }
-            if (!string.IsNullOrWhiteSpace(address) && int.TryParse(port, out int value) && value is > 0 and <= 65535)
-                Connect(session, address, value);
-            else session.LastError = "请填写房主地址和有效端口（1–65535）";
         }
-        if (canJoin && Button(new Rect(x, yTop + 325, w, 36), "P2P 加入", Surface.Gold))
+        finally { GUI.EndScrollView(); }
+    }
+
+    private static void DrawAddressJoin(CoopSession session, Rect area, bool canJoin)
+    {
+        float x = area.x + 24;
+        Label(new Rect(x, area.y + 18, 152, 39), "房主地址", 21, bold: true);
+        directIP = Field(new Rect(x + 155, area.y + 18, area.width - 204, 39), directIP, 64);
+        Label(new Rect(x, area.y + 73, 152, 39), "端口", 21, bold: true);
+        directPort = Field(new Rect(x + 155, area.y + 73, 152, 39), directPort, 5);
+        Label(new Rect(x, area.yMax - 58, 440, 33), "也可直接把完整邀请地址粘贴到房主地址栏。", 16, Muted);
+        if (!Button(new Rect(area.xMax - 249, area.yMax - 67, 224, 42), "加入房间", Surface.Green, canJoin, 21))
+            return;
+
+        string address = directIP?.Trim();
+        string port = directPort;
+        int colon = address?.LastIndexOf(':') ?? -1;
+        if (colon > 0 && (colon == address.IndexOf(':') || address[colon - 1] == ']'))
         {
-            RememberName();
-            p2pPanel = true;
+            port = address.Substring(colon + 1);
+            address = address.Substring(0, colon);
         }
-        if (!canJoin) Label(new Rect(x, yTop + 324, w, 31), "请回主菜单建房或加入。", 14, Ink);
+        address = address?.Trim('[', ']');
+        if (!string.IsNullOrWhiteSpace(address) && int.TryParse(port, out int value) && value is > 0 and <= 65535)
+            Connect(session, address, value);
+        else session.LastError = "请填写房主地址和有效端口（1–65535）";
     }
 
     private static void RememberName()
@@ -140,146 +167,164 @@ public static partial class CoopUI
         session.JoinRoom(ip, port);
     }
 
-    private static void DrawRoom(CoopSession session, Rect panel, Rect side)
+    private static void DrawRoomStatus(CoopSession session, Rect rect, string hint = null)
     {
-        var playing = session.RunActive || session.RunStarting;
-        Frame(panel, Surface.Inset);
-        Label(new Rect(panel.x + 16, panel.y + 5, 400, 36), Short(session.RoomName, 19), 21, bold: true);
-        Label(new Rect(panel.xMax - 96, panel.y + 6, 74, 32),
-            $"{session.Players.Count}/{CoopSession.MaxPlayers} 人", 16, Moss, TextAnchor.MiddleRight, true);
+        bool error = !string.IsNullOrEmpty(session.LastError);
+        Label(rect, Short(error ? session.LastError : hint ?? session.Status, 35), 16, error ? Danger : Muted);
+    }
 
-        for (int index = 0; index < CoopSession.MaxPlayers; index++)
+    private static void DrawRoom(CoopSession session, Rect area, Rect footer)
+    {
+        bool playing = session.RunActive || session.RunStarting;
+        var list = new Rect(area.x, area.y, 472, area.height);
+        var settings = new Rect(list.xMax + 14, area.y, area.xMax - list.xMax - 14, area.height);
+        Frame(list, Surface.Inset);
+        Frame(settings, Surface.Inset);
+        Label(new Rect(list.x + 18, list.y + 5, 175, 37), "队伍", 23, bold: true);
+        Label(new Rect(list.xMax - 123, list.y + 5, 102, 37),
+            $"{session.Players.Count}/{CoopSession.MaxPlayers} 人", 17, Moss, TextAnchor.MiddleRight, true);
+
+        for (int index = 0; index < session.Players.Count; index++)
         {
-            var card = new Rect(panel.x + 12 + index % 2 * 242, panel.y + 48 + index / 2 * 81, 236, 74);
-            if (index >= session.Players.Count)
-            {
-                Frame(card, Surface.Stone);
-                Label(new Rect(card.x + 16, card.y + 5, card.width - 30, 64), "空位", 16, Muted);
-                continue;
-            }
             var player = session.Players[index];
-            Frame(card, Surface.Paper);
-            Swatch(new Rect(card.x + 12, card.y + 14, 17, 17), ColorUtil.Of(index));
-            string name = Short(player.name, 8) + (player == session.LocalPlayer ? "（你）" : "");
-            Label(new Rect(card.x + 37, card.y + 6, card.width - 48, 32), name, 17, Ink, bold: true);
-            string status = !player.connected ? "已离线" : playing ? PlayerStatus(session, player)
+            var row = new Rect(list.x + 12, list.y + 45 + index * 38, list.width - 24, 34);
+            bool mine = player == session.LocalPlayer;
+            Frame(row, mine ? Surface.Header : Surface.Stone);
+            Swatch(new Rect(row.x + 10, row.y + 11, 13, 13), ColorUtil.Of(index));
+            Label(new Rect(row.x + 34, row.y, row.width - 142, row.height),
+                Short(player.name, 13) + (mine ? "（你）" : ""), 18, bold: true);
+            string state = !player.connected ? "已离线" : playing ? PlayerStatus(session, player)
                 : player.host ? "房主" : player.ready ? "已准备" : "未准备";
-            Label(new Rect(card.x + 37, card.y + 39, card.width - 50, 25), status, 15, Ink);
+            Label(new Rect(row.xMax - 98, row.y, 86, row.height), state, 16,
+                !player.connected ? Danger : player.ready || player.host ? Moss : Muted, TextAnchor.MiddleRight);
         }
 
-        Frame(side, Surface.Paper);
-        float x = side.x + 14, y = side.y + 11, w = side.width - 28;
-        Label(new Rect(x, y, w, 29), "怪物增幅", 20, Ink, bold: true);
-        Label(new Rect(x, y + 31, w, 22), "每多 1 名玩家", 15, Ink);
+        float x = settings.x + 17, w = settings.width - 34, y = settings.y;
+        Label(new Rect(x, y + 7, w, 35), "怪物增幅", 22, bold: true);
+        Label(new Rect(x, y + 42, w, 25), "每多 1 名玩家", 16, Muted);
         bool canEdit = session.IsHost && !playing;
-        DrawStep(new Rect(x, y + 60, w, 30), "血量", session.MonsterHpScale, canEdit,
+        DrawStep(new Rect(x, y + 79, w, 39), "血量", session.MonsterHpScale, canEdit,
             change => session.SetMonsterScale(session.MonsterHpScale + change, session.MonsterAtkScale));
-        DrawStep(new Rect(x, y + 97, w, 30), "攻击", session.MonsterAtkScale, canEdit,
+        DrawStep(new Rect(x, y + 127, w, 39), "攻击", session.MonsterAtkScale, canEdit,
             change => session.SetMonsterScale(session.MonsterHpScale, session.MonsterAtkScale + change));
 
         if (session.IsHost)
         {
-            Label(new Rect(x, y + 139, w, 24), $"房间端口  {session.Port}", 15, Ink);
-            if (Button(new Rect(x, y + 168, 123, 35), "复制地址"))
+            Fill(new Rect(x, y + 187, w, 1), new Color(1, 1, 1, .16f));
+            Label(new Rect(x, y + 202, w, 29), $"房间端口  {session.Port}", 17, Muted);
+            if (Button(new Rect(x, y + 243, (w - 8) / 2, 40), "复制地址", size: 17))
             {
                 var ip = Discovery.LocalUnicast().FirstOrDefault(s => !s.Contains(":") && !s.StartsWith("127.")) ?? "127.0.0.1";
                 GUIUtility.systemCopyBuffer = $"{ip}:{session.Port}";
-                Notify("已复制邀请地址  " + GUIUtility.systemCopyBuffer);
+                Notify("已复制邀请地址");
             }
-            if (Button(new Rect(x + 130, y + 168, w - 130, 35), "P2P 联机", Surface.Gold))
+            if (Button(new Rect(x + (w + 8) / 2, y + 243, (w - 8) / 2, 40), "P2P 联机", size: 17))
                 p2pPanel = true;
+            if (!playing && CoopSaveFile.Exists &&
+                Button(new Rect(x, y + 300, w, 40), "继续联机存档", Surface.Neutral, session.AllReady, 17))
+                session.RequestLoadSave();
+        }
+
+        if (Button(new Rect(footer.x, footer.y, 134, 43), session.IsHost ? "解散房间" : "离开房间", size: 17))
+            confirmLeave = true;
+        DrawRoomStatus(session, new Rect(footer.x + 148, footer.y, footer.width - 382, footer.height));
+        var main = new Rect(footer.xMax - 220, footer.y, 220, footer.height);
+        if (session.IsHost)
+        {
             if (playing)
             {
-                if (Button(new Rect(x, y + 220, w, 46), "保存本局", Surface.Green, session.RunActive))
-                    session.RequestSave();
+                if (Button(main, "保存本局", Surface.Green, session.RunActive, 21)) session.RequestSave();
             }
-            else
-            {
-                if (Button(new Rect(x, y + 220, w, 46), session.AllReady ? "开始游戏" : "等待队友准备",
-                    Surface.Green, session.AllReady, 19))
-                    session.RequestStartRun();
-                if (CoopSaveFile.Exists && Button(new Rect(x, y + 277, w, 40), "继续联机存档", Surface.Gold, session.AllReady))
-                    session.RequestLoadSave();
-            }
+            else if (Button(main, session.AllReady ? "开始游戏" : "等待队友准备", Surface.Green, session.AllReady, 21))
+                session.RequestStartRun();
         }
-        else if (!playing && session.LocalPlayer != null &&
-            Button(new Rect(x, y + 220, w, 46), session.LocalPlayer.ready ? "取消准备" : "准备",
-                session.LocalPlayer.ready ? Surface.Gold : Surface.Green, size: 20))
+        else if (!playing && session.LocalPlayer != null)
         {
-            session.ToggleReady();
+            bool ready = session.LocalPlayer.ready;
+            if (Button(main, ready ? "取消准备" : "准备", ready ? Surface.Gold : Surface.Green, size: 21))
+                session.ToggleReady();
         }
-        if (Button(new Rect(x, side.yMax - 54, w, 39), session.IsHost ? "解散房间" : "离开房间"))
-            confirmLeave = true;
     }
 
     private static void DrawP2pPanel(CoopSession session)
     {
         Shade();
-        var box = Centered(618, 330);
-        PanelShell(box, "P2P 联机");
-        if (Button(new Rect(box.xMax - 58, box.y + 12, 43, 34), "×")) p2pPanel = false;
-        var status = new Rect(box.x + 22, box.y + 69, box.width - 44, 45);
+        var box = Centered(660, 390);
+        PanelShell(box, session.IsHost ? "P2P 联机 · 邀请队友" : "P2P 联机 · 加入房间");
+        if (Button(new Rect(box.xMax - 55, box.y + 15, 36, 34), "×", size: 22)) p2pPanel = false;
+        float x = box.x + 23, w = box.width - 46, y = box.y + 74;
+        var status = new Rect(x, y, w, 44);
         Frame(status, Surface.Inset);
-        Label(new Rect(status.x + 12, status.y, status.width - 24, status.height),
-            Short(CoopP2p.Status ?? (session.IsHost ? "为每位队友生成一份邀请" : "请先向房主索取邀请"), 36), 16);
+        Label(new Rect(x + 13, y, w - 26, 44),
+            Short(CoopP2p.Status ?? (session.IsHost ? "为每位队友生成一份邀请" : "请先向房主索取邀请"), 37), 18);
+
+        var first = new Rect(x, y + 58, w, 56);
+        var second = new Rect(x, y + 120, w, 56);
+        var third = new Rect(x, y + 182, w, 56);
         if (session.IsHost)
         {
-            Label(new Rect(status.x, box.y + 130, status.width, 30),
-                "生成邀请并发给队友，收到应答后粘贴完成配对。", 16, Cream);
-            if (Button(new Rect(status.x, box.y + 179, 168, 42), "生成邀请",
-                Surface.Green, CoopP2p.CanInvite(session) && !CoopP2p.Pending))
+            if (DrawPairingStep(first, "1", "为一名队友生成邀请", "生成邀请", CoopP2p.CanInvite(session) && !CoopP2p.Pending))
                 CoopP2p.Invite(session);
-            if (Button(new Rect(status.x + 201, box.y + 179, 168, 42), "复制邀请",
-                Surface.Gold, CoopP2p.Code != null))
+            if (DrawPairingStep(second, "2", "复制邀请并发给队友", "复制邀请", CoopP2p.Code != null && CoopP2p.CanApplyAnswer))
+            {
                 GUIUtility.systemCopyBuffer = CoopP2p.Code;
-            if (Button(new Rect(status.xMax - 168, box.y + 179, 168, 42), "粘贴队友应答",
-                Surface.Green, CoopP2p.CanApplyAnswer))
+                Notify("已复制 P2P 邀请");
+            }
+            if (DrawPairingStep(third, "3", "收到队友应答后完成配对", "粘贴应答", CoopP2p.CanApplyAnswer))
                 CoopP2p.ApplyAnswer(GUIUtility.systemCopyBuffer);
         }
         else
         {
-            Label(new Rect(status.x, box.y + 130, status.width, 30),
-                "粘贴房主邀请，复制应答并发回房主。", 16, Cream);
-            if (Button(new Rect(status.x, box.y + 179, 250, 42), "粘贴房主邀请",
-                Surface.Green, (session.Mode == CoopMode.None || session.Reconnecting) && !CoopP2p.Pending))
+            if (DrawPairingStep(first, "1", "复制房主发来的邀请", "粘贴邀请",
+                (session.Mode == CoopMode.None || session.Reconnecting) && !CoopP2p.Pending))
                 CoopP2p.Accept(session, GUIUtility.systemCopyBuffer);
-            if (Button(new Rect(status.xMax - 250, box.y + 179, 250, 42), "复制应答",
-                Surface.Gold, CoopP2p.Code != null))
+            if (DrawPairingStep(second, "2", "复制应答并发回房主", "复制应答", CoopP2p.Code != null))
+            {
                 GUIUtility.systemCopyBuffer = CoopP2p.Code;
+                Notify("已复制 P2P 应答");
+            }
+            Label(new Rect(third.x + 42, third.y, third.width - 60, third.height), "房主粘贴应答后会自动加入。", 17, Muted);
         }
-        if (Button(new Rect(status.x, box.yMax - 63, 168, 39), "取消配对", enabled: CoopP2p.Pending))
-            CoopP2p.Cancel();
-        if (Button(new Rect(status.xMax - 168, box.yMax - 63, 168, 39), "返回")) p2pPanel = false;
+        if (Button(new Rect(x, box.yMax - 56, 155, 37), "取消配对", enabled: CoopP2p.Pending)) CoopP2p.Cancel();
+        if (Button(new Rect(x + w - 131, box.yMax - 56, 131, 37), "返回")) p2pPanel = false;
+    }
+
+    private static bool DrawPairingStep(Rect row, string order, string label, string action, bool enabled)
+    {
+        Frame(row, Surface.Inset);
+        Outlined(new Rect(row.x + 8, row.y, 36, row.height), order, 23, enabled ? Moss : Muted);
+        Label(new Rect(row.x + 51, row.y, row.width - 237, row.height), label, 19);
+        return Button(new Rect(row.xMax - 170, row.y + 8, 160, 40), action, Surface.Green, enabled, 18);
     }
 
     private static void DrawStep(Rect box, string caption, float value, bool canEdit, System.Action<float> onChange)
     {
-        Label(new Rect(box.x, box.y, 56, 30), caption, 17, Ink);
-        Label(new Rect(box.x + 89, box.y, 88, 30), $"+{Mathf.RoundToInt(value * 100)}%",
-            18, Ink, TextAnchor.MiddleCenter, true);
+        Label(new Rect(box.x, box.y, 68, box.height), caption, 19);
+        Label(new Rect(box.xMax - 138, box.y, 91, box.height),
+            $"+{Mathf.RoundToInt(value * 100)}%", 20, Cream, TextAnchor.MiddleCenter, true);
         if (!canEdit) return;
-        if (Button(new Rect(box.x + 56, box.y, 32, 30), "−")) onChange(-.05f);
-        if (Button(new Rect(box.x + 179, box.y, 32, 30), "+")) onChange(.05f);
+        if (Button(new Rect(box.xMax - 181, box.y, 38, box.height), "−", size: 22)) onChange(-.05f);
+        if (Button(new Rect(box.xMax - 39, box.y, 38, box.height), "+", size: 22)) onChange(.05f);
     }
 
     private static void DrawConfirmation(CoopSession session)
     {
         Shade();
-        var box = Centered(496, 192);
+        var box = Centered(510, 211);
         bool leaving = confirmLeave;
         bool host = session.IsHost;
         var title = leaving ? host ? "解散房间？" : "离开房间？" : "继续联机存档？";
         PanelShell(box, title);
         string message = leaving
-            ? host ? "房间内的队友会断开连接。" : "你将退出当前联机房间。"
+            ? host ? "队友会断开连接。" : "你将退出当前联机房间。"
             : $"存档有 {session.PendingLoad?.players?.Count ?? 0} 人，离线玩家将保留席位。";
-        Label(new Rect(box.x + 22, box.y + 66, box.width - 44, 42), message, 17);
-        if (Button(new Rect(box.xMax - 258, box.yMax - 57, 110, 39), "取消"))
+        Label(new Rect(box.x + 24, box.y + 75, box.width - 48, 50), message, 19);
+        if (Button(new Rect(box.x + 24, box.yMax - 69, 128, 43), "取消"))
         {
             confirmLeave = false;
             if (!leaving) session.CancelPendingLoad();
         }
-        if (Button(new Rect(box.xMax - 133, box.yMax - 57, 110, 39), "确认", Surface.Gold))
+        if (Button(new Rect(box.xMax - 153, box.yMax - 69, 129, 43), "确认", Surface.Gold, size: 19))
         {
             confirmLeave = false;
             if (leaving)

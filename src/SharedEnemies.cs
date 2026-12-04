@@ -107,12 +107,15 @@ public static partial class SharedEnemies
 
 	public static void ResetBattle(int playerCount)
 	{
+		MobileWaveCandidates.Clear();
+		MobileWavesSent.Clear();
 		ById.Clear();
 		IdOf.Clear();
 		DataOf.Clear();
 		PendingHp.Clear();
 		PendingDef.Clear();
 		ResetVitals();
+		ResetPirateBoss();
 		ApplyingRemote = false;
 		_waveCounter = 0;
 		_initialCounter = 0;
@@ -155,6 +158,8 @@ public static partial class SharedEnemies
 		{
 			return;
 		}
+		int captainId = PirateCaptainId(card);
+		if (captainId > 0) id = captainId;
 		if (ById.TryGetValue(id, out var value) && value != null && value.cardData != null && value.cardData.Health > 0 && value != card)
 		{
 			Log.Info("id collision, keep existing id=" + id + " old=" + value.cardData.CardType.ToString() + " new=" + card.cardData.CardType);
@@ -162,6 +167,7 @@ public static partial class SharedEnemies
 		}
 		IdOf[card] = id;
 		ById[id] = card;
+		if (card.cardData.CardType == CardType.PirateShip) RegisterPirateShip(id, card);
 		if (card.cardData != null)
 		{
 			DataOf[card.cardData] = card;
@@ -231,6 +237,12 @@ public static partial class SharedEnemies
 			{
 				return;
 			}
+			int captainId = PirateCaptainId(card);
+			if (captainId > 0)
+			{
+				if (Reflect.GetField(card, "driver") is CardDriver) TagAndScale(card, captainId);
+				return;
+			}
 			bool num = card.cardData.CardType >= CardType.Boss1;
 			int num2 = -1;
 			if (num && _lastBossDeathId > 0 && Time.realtimeSinceStartup - _lastBossDeathAt <= 3f)
@@ -285,6 +297,8 @@ public static partial class SharedEnemies
 				{
 					int id = 100000 + num * 100 + item.Key;
 					TagAndScale(card, id);
+					if (CoopSession.I.IsHost && TryGetIdOf(card, out int taggedId))
+						MobileWaveCandidates.Add(taggedId);
 				}
 			}
 		}
@@ -387,7 +401,9 @@ public static partial class SharedEnemies
 		if (CoopSession.I.IsHost)
 		{
 			FlushIntents();
+			TickMobileWaves();
 		}
+		TickPirateBoss();
 		TickZeroHp(dt);
 		if (!Active || _dirtyBuffs.Count == 0)
 		{
@@ -1103,7 +1119,7 @@ public static partial class SharedEnemies
 		CardData cardData = card.cardData;
 		try
 		{
-			if (drv.cardStateType == CardStateType.Battle && cardData.Health > 0)
+			if (drv.cardStateType == CardStateType.Battle && cardData.Health > 0 && !IsSharedPirateShip(drv))
 			{
 				int health = cardData.Health;
 				drv.Hurt(new AttackData

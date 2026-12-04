@@ -24,6 +24,7 @@ public class CoopSession
 {
 	public class HelloMsg
 	{
+		public bool mobileWaves;
 		public string name;
 
 		public string id;
@@ -43,6 +44,8 @@ public class CoopSession
 		public int def;
 		public List<SharedEnemies.BuffEntry> buffs;
 		public int ice;
+		[JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+		public SharedEnemies.PirateState pirate;
 	}
 
 	private readonly Dictionary<string, string> reconnectTokens = new();
@@ -215,6 +218,7 @@ public class CoopSession
 
 	public bool LocalReady;
 	private bool hostCanCancelTurn;
+	internal bool HostSupportsPirateSync { get; private set; }
 	private (int Battle, int Turn)? pendingTurnCancel;
 	private int lastManualTurnFrame = -1;
 
@@ -1198,6 +1202,11 @@ public class CoopSession
 			SharedEnemies.ReceiveHit(env.d, peer.Id);
 			return;
 		}
+		if (t == "pirateHurt")
+		{
+			SharedEnemies.ReceivePirateHit(env.d);
+			return;
+		}
 		switch (t.Length)
 		{
 		case 5:
@@ -1216,6 +1225,7 @@ public class CoopSession
 					peer.Close();
 					break;
 				}
+				peer.MobileWaves = hello.mobileWaves;
 				if (hello != null && hello.rejoin && !string.IsNullOrEmpty(hello.id))
 				{
 					PlayerState playerState8 = Players.FirstOrDefault((PlayerState p) => p.id == hello.id);
@@ -1229,6 +1239,8 @@ public class CoopSession
 						{
 							selfId = playerState8.id,
 							canCancelTurn = true,
+							mobileWaves = peer.MobileWaves,
+							pirateSync = true,
 							ver = CoopVersion.Value,
 							room = RoomName,
 							players = Players
@@ -1323,6 +1335,8 @@ public class CoopSession
 				{
 					selfId = text5,
 					canCancelTurn = true,
+					mobileWaves = peer.MobileWaves,
+					pirateSync = true,
 					token = reconnectTokens[text5],
 					room = RoomName,
 					players = Players,
@@ -1669,6 +1683,11 @@ public class CoopSession
 			FinishReconnect(ok: false);
 			return;
 		}
+		if (t == "pirateState")
+		{
+			SharedEnemies.ReceivePirateState(env.d);
+			return;
+		}
 		if (CoopSpectator.Handles(t))
 		{
 			CoopSpectator.Receive(this, env);
@@ -1876,6 +1895,7 @@ public class CoopSession
 				}
 				string text2 = env.d?["selfId"]?.ToObject<string>();
 				hostCanCancelTurn = env.d.Value<bool?>("canCancelTurn") == true;
+				HostSupportsPirateSync = env.d.Value<bool?>("pirateSync") == true;
 				pendingTurnCancel = null;
 				if (text2 != null)
 				{
@@ -2230,7 +2250,7 @@ public class CoopSession
 		}
 		try
 		{
-			Server.Broadcast(Env.Make("enemyMax", new { id, max, atk }));
+			Server.Broadcast(Env.Make("enemyMax", new { battleId = CurrentBattleId, id, max, atk }));
 		}
 		catch (Exception ex)
 		{
@@ -3422,6 +3442,8 @@ public class CoopSession
 			hp = list2,
 			scene = (int)LocalScene
 		}));
+		if (peer?.MobileWaves == true && InBattle && SharedEnemies.Active)
+			SharedEnemies.SendMobileWaveSnapshot(peer);
 		Log.Info("resync sent: battle=" + CurrentBattleId + " turn=" + LocalTurn + " ready=" + list.Count + " hp=" + list2.Count);
 	}
 
@@ -3449,6 +3471,7 @@ public class CoopSession
 		{
 			if (item2 != null)
 			{
+				SharedEnemies.AcceptPirateState(item2.id, item2.pirate);
 				SharedEnemies.ApplyRemoteHp(item2.id, item2.hp, null, item2.def);
 				SharedEnemies.ApplyRemoteBuffs(item2.id, item2.buffs, item2.ice);
 			}

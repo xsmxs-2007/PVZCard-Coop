@@ -114,7 +114,8 @@ public static partial class SharedEnemies
             var data = pair.Value.cardData;
             snapshot.Add(new CoopSession.HpEntry {
                 id = pair.Key, hp = data.Health, def = data.Defence,
-                buffs = BuildBuffs(pair.Value), ice = BuildIceThreshold(pair.Value)
+                buffs = BuildBuffs(pair.Value), ice = BuildIceThreshold(pair.Value),
+                pirate = pair.Key == pirateShipId ? pirateState : null
             });
         }
         return snapshot;

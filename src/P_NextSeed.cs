@@ -32,17 +32,21 @@ internal static class P_NextSeed
 			}
 			switch (streamKey)
 			{
+			case "battle_deck":
 			case "card_reward":
 			case "store":
 			case "chest_reward":
 			{
-				uint num = 2166136261u;
-				string text = CoopConfig.Current.id ?? "";
-				foreach (char c in text)
+				uint playerSalt = 2166136261u;
+				string playerId = CoopConfig.Current.id ?? "";
+				foreach (char c in playerId)
 				{
-					num = (num ^ c) * 16777619;
+					playerSalt = (playerSalt ^ c) * 16777619;
 				}
-				__result = (int)((uint)__result ^ num) ^ -1640531527;
+				// DeckManager uses this RNG for the opening shuffle and every reshuffle in the battle.
+				__result = streamKey == "battle_deck"
+					? CoopSeed.StreamSeed(__result, unchecked((int)playerSalt))
+					: unchecked((int)((uint)__result ^ playerSalt)) ^ -1640531527;
 				break;
 			}
 			}
