@@ -23,4 +23,5 @@ public class CoopSavePlayer
 	public int money;
 
 	public List<int> cards = new List<int>();
+	public string playerJson;
 }

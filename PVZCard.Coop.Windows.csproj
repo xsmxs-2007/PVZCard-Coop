@@ -2,12 +2,13 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <Version>2.6.5</Version>
+    <Version>2.6.10</Version>
     <GameRoot Condition="'$(GameRoot)' == ''">$(MSBuildThisFileDirectory)..\..\PVZCard_Windows_V0.4.0</GameRoot>
     <Managed>$(GameRoot)\PVZCard_Data\Managed</Managed>
     <Core>$(GameRoot)\BepInEx\core</Core>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="android/**/*.cs" />
     <None Update="p2p/**/*" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="$(Core)\BepInEx.dll;$(Core)\0Harmony.dll" Private="false" />
     <Reference Include="$(Managed)\Assembly-CSharp.dll;$(Managed)\Newtonsoft.Json.dll;$(Managed)\Unity.TextMeshPro.dll;$(Managed)\UnityEngine*.dll" Private="false" />

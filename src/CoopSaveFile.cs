@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Game;
+using HarmonyLib;
 using Newtonsoft.Json;
 using UnityEngine;
 
@@ -9,79 +11,145 @@ namespace PVZCard.Coop;
 
 public static class CoopSaveFile
 {
-	public static string FilePath => Path.Combine(Application.persistentDataPath, "coop_save.json");
+    internal const int MaxNameLength = 32;
+    private const string LegacySlot = "legacy";
+    private static readonly System.Reflection.FieldInfo SaveSettings = AccessTools.Field(typeof(SaveUtils), "JsonSettings");
+    private static string DirectoryPath => Path.Combine(Application.persistentDataPath, "CoopSaves");
+    private static string LegacyPath => Path.Combine(Application.persistentDataPath, "coop_save.json");
+    internal static string CaptureSlot { get; private set; }
 
-	public static bool Exists
-	{
-		get
-		{
-			try
-			{
-				return File.Exists(FilePath);
-			}
-			catch
-			{
-				return false;
-			}
-		}
-	}
+    internal sealed class Slot
+    {
+        internal string Id, Name, SavedAt;
+    }
 
-	public static void Write(CoopSave s)
-	{
-		try
-		{
-			File.WriteAllText(FilePath, JsonConvert.SerializeObject(s, Formatting.Indented));
-			Log.Info("coop save written: players=" + ((s.players != null) ? s.players.Count : 0) + " seed=" + s.seed + " map=" + s.mapIndex);
-		}
-		catch (Exception ex)
-		{
-			Log.Error("coop save write failed: " + ex.Message);
-		}
-	}
+    internal static string NormalizeName(string name) => name?.Trim() ?? "";
 
-	public static CoopSave Read()
-	{
-		try
-		{
-			if (!Exists)
-			{
-				return null;
-			}
-			CoopSave coopSave = JsonConvert.DeserializeObject<CoopSave>(File.ReadAllText(FilePath));
-			if (coopSave == null || coopSave.players == null)
-			{
-				return null;
-			}
-			return coopSave;
-		}
-		catch (Exception ex)
-		{
-			Log.Error("coop save read failed: " + ex.Message);
-			return null;
-		}
-	}
+    internal static bool ValidName(string name) =>
+        !string.IsNullOrWhiteSpace(name) && name.Length <= MaxNameLength && !name.Any(char.IsControl);
 
-	public static void Delete()
-	{
-		try
-		{
-			if (Exists)
-			{
-				File.Delete(FilePath);
-			}
-		}
-		catch
-		{
-		}
-	}
+    private static bool ValidId(string id) => id == LegacySlot || Guid.TryParseExact(id, "N", out _);
 
-	public static int CountMatched(CoopSave s, IEnumerable<string> ids)
-	{
-		if (s == null || s.players == null)
-		{
-			return 0;
-		}
-		HashSet<string> set = new HashSet<string>(ids ?? new List<string>());
-		return s.players.Count((CoopSavePlayer p) => p != null && set.Contains(p.id));
-	}
+    private static string SlotPath(string id) => Path.Combine(DirectoryPath, id + ".json");
+
+    internal static List<Slot> ListSlots()
+    {
+        var slots = new List<Slot>();
+        try
+        {
+            if (Directory.Exists(DirectoryPath))
+            {
+                foreach (string path in Directory.EnumerateFiles(DirectoryPath, "*.json"))
+                {
+                    string id = Path.GetFileNameWithoutExtension(path);
+                    if (!ValidId(id)) continue;
+                    AddSlot(slots, ReadFile(path), id);
+                }
+            }
+            if (!slots.Any(slot => slot.Id == LegacySlot))
+                AddSlot(slots, ReadLegacy(), LegacySlot);
+        }
+        catch (Exception ex) { Log.Error("list coop saves: " + ex.Message); }
+        return slots.OrderByDescending(slot => slot.SavedAt, StringComparer.Ordinal)
+            .ThenBy(slot => slot.Name, StringComparer.Ordinal).ToList();
+    }
+
+    private static void AddSlot(List<Slot> slots, CoopSave save, string id)
+    {
+        if (save?.players?.Count > 0 && !string.IsNullOrWhiteSpace(save.gameJson))
+            slots.Add(new Slot { Id = id, Name = save.name, SavedAt = save.savedAt });
+    }
+
+    internal static CoopSave Read(string id)
+    {
+        if (!ValidId(id)) return null;
+        var save = ReadFile(SlotPath(id)) ?? (id == LegacySlot ? ReadLegacy() : null);
+        if (save?.players?.Count is not > 0 || string.IsNullOrWhiteSpace(save.gameJson)) return null;
+        save.slotId = id;
+        return save;
+    }
+
+    private static CoopSave ReadLegacy()
+    {
+        var save = ReadFile(LegacyPath);
+        string native = NativePath("saveName");
+        if (save == null || !File.Exists(native)) return null;
+        try
+        {
+            save.slotId = LegacySlot;
+            save.name = "旧联机存档";
+            save.gameJson = File.ReadAllText(native);
+            var data = ReadGame(save.gameJson);
+            return Matches(save, data) ? save : null;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("read legacy coop save: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static CoopSave ReadFile(string path)
+    {
+        try { return File.Exists(path) ? JsonConvert.DeserializeObject<CoopSave>(File.ReadAllText(path)) : null; }
+        catch (Exception ex)
+        {
+            Log.Error("read coop save: " + ex.Message);
+            return null;
+        }
+    }
+
+    private static JsonSerializerSettings NativeSettings => (JsonSerializerSettings)SaveSettings.GetValue(null);
+    internal static SaveData ReadGame(string json) => JsonConvert.DeserializeObject<SaveData>(json, NativeSettings);
+    internal static string WritePlayer(PlayerData data) => JsonConvert.SerializeObject(data, NativeSettings);
+    internal static PlayerData ReadPlayer(string json) => JsonConvert.DeserializeObject<PlayerData>(json, NativeSettings);
+    internal static bool Matches(CoopSave save, SaveData data) =>
+        data?.playerData != null && data.mapSaveData is { } map && map.MapIndex == save.mapIndex &&
+        map.seed == CoopSeed.MapSeed(save.seed, save.mapIndex);
+
+    private static string NativePath(string slot) => Path.Combine(Application.persistentDataPath, "Saves", slot + ".json");
+
+    internal static string Capture(RogueManager rogue)
+    {
+        var manager = BaseMonoManager<SaveManager>.Instance;
+        if (manager == null) throw new InvalidOperationException("游戏存档模块尚未就绪");
+        CaptureSlot = "coop.capture." + Guid.NewGuid().ToString("N");
+        string path = NativePath(CaptureSlot);
+        try
+        {
+            manager.SaveCurrent(rogue, SceneType.OverWorld);
+            if (!File.Exists(path)) throw new IOException("本体未生成联机检查点");
+            return File.ReadAllText(path);
+        }
+        finally
+        {
+            CaptureSlot = null;
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    public static void Write(CoopSave save)
+    {
+        if (!ValidId(save.slotId)) throw new ArgumentException("存档编号无效");
+        if (!Matches(save, ReadGame(save.gameJson))) throw new InvalidDataException("联机进度与游戏检查点不一致");
+        Directory.CreateDirectory(DirectoryPath);
+        string path = SlotPath(save.slotId);
+        string temp = path + ".tmp";
+        try
+        {
+            File.WriteAllText(temp, JsonConvert.SerializeObject(save, Formatting.Indented));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+}
+
+[HarmonyPatch(typeof(NPCDialogManager), "SaveDefineList")]
+internal static class P_NamedCaptureDialogSave
+{
+    private static bool Prefix() => CoopSaveFile.CaptureSlot == null;
 }

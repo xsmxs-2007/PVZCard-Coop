@@ -9,6 +9,9 @@
 *.apk
 *.exe
 *.dll
+*.so
+/_bepinex_core/
+/_interop/
 /BepInEx/
 /PVZCard_Data/
 /PVZCard_Windows*/

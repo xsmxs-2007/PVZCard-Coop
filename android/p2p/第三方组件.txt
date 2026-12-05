@@ -1,0 +1,16 @@
+libdatachannel.so 用于 Android arm64-v8a，通过 WebRTC DataChannel 传输现有联机消息。最低原生 API 版本为 24。编译启用 16 KiB 页对齐。
+
+可对应的源代码
+libdatachannel v0.25.0（af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc）
+https://github.com/paullouisageneau/libdatachannel/tree/af4d275e6a61ba3da7ed83dec8d2edb63f51a2bc
+libjuice、usrsctp 和 plog 采用上述提交中的子模块版本。
+Mbed TLS 3.6.6
+https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.6
+
+构建使用 Android NDK r27、CMake 3.22.1 和 Ninja。
+两个项目使用 Android toolchain，设置 ANDROID_ABI=arm64-v8a、ANDROID_PLATFORM=android-24、ANDROID_STL=c++_static、ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON、CMAKE_BUILD_TYPE=Release 和 CMAKE_POSITION_INDEPENDENT_CODE=ON。
+libdatachannel 的依赖使用 git submodule update --init deps/libjuice deps/usrsctp deps/plog 初始化。Mbed TLS 初始化其全部子模块。
+用 Mbed TLS 的 scripts/config.py set MBEDTLS_SSL_DTLS_SRTP 启用 DTLS 扩展，设置 ENABLE_TESTING=OFF 和 ENABLE_PROGRAMS=OFF，构建并安装静态库。将安装目录同时加入 libdatachannel 的 CMAKE_PREFIX_PATH 和 CMAKE_FIND_ROOT_PATH。
+libdatachannel 配置 USE_MBEDTLS=ON、NO_MEDIA=ON、NO_WEBSOCKET=ON、NO_EXAMPLES=ON、NO_TESTS=ON，构建 datachannel 目标。发行文件用 NDK 的 llvm-strip --strip-unneeded 去除调试符号。
+
+各依赖沿用上游许可证，发行包附相应文本。

@@ -10,6 +10,7 @@ namespace PVZCard.Coop;
 public class CoopConfig
 {
 	public string id = "";
+	public string checkpointIdentity = "";
 
 	public float monsterHpPerPlayer = 0.5f;
 
@@ -177,9 +178,15 @@ public class CoopConfig
 		{
 			coopConfig.name = DefaultName();
 		}
-		coopConfig.fromCommandLine = ApplyCommandLine(coopConfig);
+		bool newCheckpointIdentity = !Guid.TryParseExact(coopConfig.checkpointIdentity, "N", out _);
 		_current = coopConfig;
-		if (!coopConfig.fromCommandLine)
+		if (newCheckpointIdentity)
+		{
+			coopConfig.checkpointIdentity = Guid.NewGuid().ToString("N");
+			Save();
+		}
+		coopConfig.fromCommandLine = ApplyCommandLine(coopConfig);
+		if (!newCheckpointIdentity && !coopConfig.fromCommandLine)
 		{
 			Save();
 		}

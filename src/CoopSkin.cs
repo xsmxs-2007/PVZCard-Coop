@@ -15,7 +15,7 @@ internal static class CoopSkin
     internal static readonly Color Coin = new Color32(255, 213, 114, 255);
     internal static readonly Color Danger = new Color32(255, 165, 157, 255);
 
-    private static readonly Dictionary<(int, TextAnchor, FontStyle), GUIStyle> Labels = new();
+    private static readonly Dictionary<(int, TextAnchor, FontStyle, bool), GUIStyle> Labels = new();
     private static readonly Dictionary<Surface, GUIStyle> Frames = new();
     private static readonly GUIContent Text = new();
     private static readonly Vector2[] Outline = { Vector2.left, Vector2.right, Vector2.up, Vector2.down,
@@ -26,14 +26,21 @@ internal static class CoopSkin
     private static Rect mapButtonUv;
 
     internal static void Label(Rect rect, string text, int size = 17, Color? color = null,
-        TextAnchor align = TextAnchor.MiddleLeft, bool bold = false)
+        TextAnchor align = TextAnchor.MiddleLeft, bool bold = false, bool fit = false)
     {
         if (Event.current.type != EventType.Repaint) return;
-        var style = LabelStyle(size, align, bold ? FontStyle.Bold : FontStyle.Normal);
+        var weight = bold ? FontStyle.Bold : FontStyle.Normal;
+        var style = LabelStyle(size, align, weight);
+        Text.text = text ?? "";
+        if (fit && style.CalcSize(Text).x > rect.width)
+        {
+            do { style = LabelStyle(--size, align, weight, wrap: true); }
+            while (size > 10 && style.CalcHeight(Text, rect.width) > rect.height);
+        }
         style.normal.textColor = color ?? Cream;
         var interactive = GUI.enabled;
         GUI.enabled = true;
-        GUI.Label(rect, text ?? "", style);
+        GUI.Label(rect, Text, style);
         GUI.enabled = interactive;
     }
 
@@ -74,15 +81,16 @@ internal static class CoopSkin
         GUI.enabled = interactive;
     }
 
-    private static GUIStyle LabelStyle(int size, TextAnchor align, FontStyle fontStyle)
+    private static GUIStyle LabelStyle(int size, TextAnchor align, FontStyle fontStyle, bool wrap = false)
     {
-        var key = (size, align, fontStyle);
+        var key = (size, align, fontStyle, wrap);
         if (!Labels.TryGetValue(key, out var style))
         {
             style = new GUIStyle(GUI.skin.label)
             {
                 font = Typeface, fontSize = size, alignment = align,
-                fontStyle = fontStyle, clipping = TextClipping.Clip, richText = false, padding = new RectOffset()
+                fontStyle = fontStyle, clipping = TextClipping.Clip, richText = false,
+                wordWrap = wrap, padding = new RectOffset()
             };
             Labels.Add(key, style);
         }

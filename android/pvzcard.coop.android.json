@@ -1,0 +1,12 @@
+{
+  "Enabled": true,
+  "EnableGameHooks": true,
+  "AutoReady": true,
+  "Host": "",
+  "Port": 47778,
+  "Name": "Android",
+  "Ver": "",
+  "AutoReconnect": true,
+  "ReconnectDelayMs": 5000,
+  "FollowHostWaves": true
+}

@@ -5,6 +5,9 @@ namespace PVZCard.Coop;
 public class CoopSave
 {
 	public int ver = 1;
+	public string slotId;
+	public string name;
+	public string gameJson;
 
 	public int seed;
 

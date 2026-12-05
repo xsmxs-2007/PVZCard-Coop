@@ -1,3 +1,5 @@
+#nullable enable
+
 using System;
 using System.Collections.Concurrent;
 using System.IO;
@@ -16,7 +18,7 @@ internal sealed class P2pConnection : IDisposable
     private readonly StateCallback onState;
     private readonly EventCallback onGathering, onChannel;
     private int connection = -1, gathering, state, waitingChannel = -1;
-    private P2pDataStream attached;
+    private P2pDataStream? attached;
 
     internal string SignalId { get; }
     internal bool HasRemoteDescription { get; private set; }
@@ -82,7 +84,7 @@ internal sealed class P2pConnection : IDisposable
         HasRemoteDescription = true;
     }
 
-    internal string LocalDescription()
+    internal string? LocalDescription()
     {
         if (Volatile.Read(ref gathering) != 2) return null;
         var description = new byte[MaxDescriptionBytes];
@@ -96,7 +98,7 @@ internal sealed class P2pConnection : IDisposable
             waitingChannel = Check(rtcCreateDataChannel(connection, ChannelLabel), "重新建立数据通道");
     }
 
-    internal P2pDataStream TakeOpenStream()
+    internal P2pDataStream? TakeOpenStream()
     {
         while (channels.TryDequeue(out int channel))
         {
@@ -116,7 +118,11 @@ internal sealed class P2pConnection : IDisposable
         if (!rtcIsOpen(waitingChannel)) return null;
         attached = new P2pDataStream(waitingChannel);
         waitingChannel = -1;
+#if PVZCOOP_ANDROID
+        Android.CoopPlugin.Logger.LogInfo("P2P WebRTC data channel open" + CandidateTypes());
+#else
         Log.Info("P2P WebRTC data channel open" + CandidateTypes());
+#endif
         return attached;
     }
 

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Game;
 using UnityEngine;
@@ -16,6 +17,18 @@ public static partial class CoopUI
     private static LobbyTab lobbyTab;
     private static bool confirmLeave;
     private static bool p2pPanel;
+    private static List<CoopSaveFile.Slot> roomSaves;
+    private static bool continueSave;
+    private static int saveIndex;
+    private static string newSaveName = "";
+
+    internal static void ResetLobbySavePicker()
+    {
+        roomSaves = null;
+        continueSave = false;
+        saveIndex = 0;
+        newSaveName = "";
+    }
 
     internal static void CloseP2pPanel() => p2pPanel = false;
 
@@ -201,28 +214,28 @@ public static partial class CoopUI
 
         float x = settings.x + 17, w = settings.width - 34, y = settings.y;
         Label(new Rect(x, y + 7, w, 35), "怪物增幅", 22, bold: true);
-        Label(new Rect(x, y + 42, w, 25), "每多 1 名玩家", 16, Muted);
+        Label(new Rect(x, y + 40, w, 21), "每多 1 名玩家", 16, Muted);
         bool canEdit = session.IsHost && !playing;
-        DrawStep(new Rect(x, y + 79, w, 39), "血量", session.MonsterHpScale, canEdit,
+        DrawStep(new Rect(x, y + 64, w, 35), "血量", session.MonsterHpScale, canEdit,
             change => session.SetMonsterScale(session.MonsterHpScale + change, session.MonsterAtkScale));
-        DrawStep(new Rect(x, y + 127, w, 39), "攻击", session.MonsterAtkScale, canEdit,
+        DrawStep(new Rect(x, y + 105, w, 35), "攻击", session.MonsterAtkScale, canEdit,
             change => session.SetMonsterScale(session.MonsterHpScale, session.MonsterAtkScale + change));
 
         if (session.IsHost)
         {
-            Fill(new Rect(x, y + 187, w, 1), new Color(1, 1, 1, .16f));
-            Label(new Rect(x, y + 202, w, 29), $"房间端口  {session.Port}", 17, Muted);
-            if (Button(new Rect(x, y + 243, (w - 8) / 2, 40), "复制地址", size: 17))
+            Fill(new Rect(x, y + 152, w, 1), new Color(1, 1, 1, .16f));
+            Label(new Rect(x, y + 155, w, 26), $"房间端口  {session.Port}", 17, Muted);
+            if (Button(new Rect(x, y + 185, (w - 8) / 2, 37), "复制地址", size: 17))
             {
                 var ip = Discovery.LocalUnicast().FirstOrDefault(s => !s.Contains(":") && !s.StartsWith("127.")) ?? "127.0.0.1";
                 GUIUtility.systemCopyBuffer = $"{ip}:{session.Port}";
                 Notify("已复制邀请地址");
             }
-            if (Button(new Rect(x + (w + 8) / 2, y + 243, (w - 8) / 2, 40), "P2P 联机", size: 17))
+            if (Button(new Rect(x + (w + 8) / 2, y + 185, (w - 8) / 2, 37), "P2P 联机", size: 17))
                 p2pPanel = true;
-            if (!playing && CoopSaveFile.Exists &&
-                Button(new Rect(x, y + 300, w, 40), "继续联机存档", Surface.Neutral, session.AllReady, 17))
-                session.RequestLoadSave();
+            if (!playing) DrawSavePicker(session, new Rect(x, y + 238, w, 111));
+            else if (session.ActiveSaveName != null)
+                Label(new Rect(x, y + 245, w, 34), "存档  " + Short(session.ActiveSaveName, 15), 17, Muted);
         }
 
         if (Button(new Rect(footer.x, footer.y, 134, 43), session.IsHost ? "解散房间" : "离开房间", size: 17))
@@ -235,8 +248,12 @@ public static partial class CoopUI
             {
                 if (Button(main, "保存本局", Surface.Green, session.RunActive, 21)) session.RequestSave();
             }
-            else if (Button(main, session.AllReady ? "开始游戏" : "等待队友准备", Surface.Green, session.AllReady, 21))
-                session.RequestStartRun();
+            else if (Button(main, session.AllReady ? (continueSave ? "继续游戏" : "开始新游戏") : "等待队友准备",
+                Surface.Green, session.AllReady, 21))
+            {
+                if (continueSave) session.RequestNamedLoadSave(roomSaves[saveIndex].Id);
+                else session.StartNamedRun(newSaveName);
+            }
         }
         else if (!playing && session.LocalPlayer != null)
         {
@@ -244,6 +261,45 @@ public static partial class CoopUI
             if (Button(main, ready ? "取消准备" : "准备", ready ? Surface.Gold : Surface.Green, size: 21))
                 session.ToggleReady();
         }
+    }
+
+    private static void DrawSavePicker(CoopSession session, Rect area)
+    {
+        roomSaves ??= CoopSaveFile.ListSlots();
+        var mode = new Rect(area.x + 35, area.y, area.width - 70, 39);
+        Frame(mode, Surface.Header);
+        Outlined(mode, continueSave ? "继续" : "新游戏", 22);
+        if (continueSave && Button(new Rect(area.x, area.y, 31, 39), "‹", size: 25))
+        {
+            continueSave = false;
+            session.LastError = "";
+        }
+        if (!continueSave && Button(new Rect(area.xMax - 31, area.y, 31, 39), "›",
+            enabled: roomSaves.Count > 0, size: 25))
+        {
+            continueSave = true;
+            session.LastError = "";
+        }
+
+        var row = new Rect(area.x + 35, area.y + 47, area.width - 70, 37);
+        if (!continueSave)
+        {
+            GUI.SetNextControlName("CoopSaveName");
+            newSaveName = Field(row, newSaveName, CoopSaveFile.MaxNameLength);
+            if (string.IsNullOrEmpty(newSaveName) && GUI.GetNameOfFocusedControl() != "CoopSaveName")
+                Label(new Rect(row.x + 12, row.y, row.width - 24, row.height), "输入保存游戏名称", 16, Ink);
+            return;
+        }
+
+        if (saveIndex > 0 && Button(new Rect(area.x, row.y, 31, row.height), "‹", size: 25)) saveIndex--;
+        if (saveIndex < roomSaves.Count - 1 && Button(new Rect(area.xMax - 31, row.y, 31, row.height), "›", size: 25))
+            saveIndex++;
+        var slot = roomSaves[saveIndex];
+        Frame(row, Surface.Paper);
+        Label(new Rect(row.x + 8, row.y, row.width - 16, row.height), slot.Name, 19, Ink,
+            TextAnchor.MiddleCenter, bold: true, fit: true);
+        Label(new Rect(area.x, row.yMax + 2, area.width, 22),
+            $"{saveIndex + 1}/{roomSaves.Count}  ·  {slot.SavedAt}", 13, Muted, TextAnchor.MiddleCenter);
     }
 
     private static void DrawP2pPanel(CoopSession session)

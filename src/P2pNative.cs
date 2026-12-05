@@ -7,7 +7,12 @@ namespace PVZCard.Coop;
 
 internal static class P2pNative
 {
+#if PVZCOOP_ANDROID
+    private const string Dll = "libdatachannel.so";
+    private static bool resolverInstalled;
+#else
     private const string Dll = "datachannel.dll";
+#endif
     internal const int Unavailable = -3;
     private static IntPtr module;
 
@@ -39,6 +44,41 @@ internal static class P2pNative
     internal static void Load()
     {
         if (module != IntPtr.Zero) return;
+#if PVZCOOP_ANDROID
+        if (!OperatingSystem.IsAndroid() && !OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
+            throw new PlatformNotSupportedException("此 P2P 组件需要 Android ARM64");
+        string directory = Path.GetDirectoryName(typeof(P2pNative).Assembly.Location)!;
+        string library = Path.Combine(directory, "p2p", Dll);
+        if (!File.Exists(library)) throw new FileNotFoundException("找不到插件目录中的 p2p/libdatachannel.so");
+        if (!resolverInstalled)
+        {
+            NativeLibrary.SetDllImportResolver(typeof(P2pNative).Assembly,
+                (name, _, _) => name == Dll ? module : IntPtr.Zero);
+            resolverInstalled = true;
+        }
+        // Android's linker namespace blocks native libraries on emulated storage.
+        // The launcher still distributes them alongside the managed plugin.
+        var cache = Path.Combine(AndroidCodeCache(), "pvzcoop-native");
+        Directory.CreateDirectory(cache);
+        using var source = File.OpenRead(library);
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source));
+        string nativeCopy = Path.Combine(cache, $"datachannel-{digest}.so");
+        if (!File.Exists(nativeCopy))
+        {
+            string staging = Path.Combine(cache, $"{Guid.NewGuid():N}.tmp");
+            try
+            {
+                File.Copy(library, staging);
+                File.SetUnixFileMode(staging, UnixFileMode.UserRead);
+                File.Move(staging, nativeCopy, overwrite: true);
+            }
+            finally
+            {
+                File.Delete(staging);
+            }
+        }
+        module = NativeLibrary.Load(nativeCopy);
+#else
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) || !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException("P2P 需要 Windows x64 游戏");
         string folder = Path.GetDirectoryName(typeof(P2pNative).Assembly.Location);
@@ -46,10 +86,31 @@ internal static class P2pNative
         if (!File.Exists(file)) throw new FileNotFoundException("安装包中的 p2p/datachannel.dll 缺失");
         module = LoadLibraryExW(file, IntPtr.Zero, 0x00000100 | 0x00001000);
         if (module == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "无法加载 WebRTC 组件");
+#endif
     }
 
+#if PVZCOOP_ANDROID
+    private static string AndroidCodeCache()
+    {
+        var unity = new UnityEngine.AndroidJavaClass("com.unity3d.player.UnityPlayer");
+        UnityEngine.AndroidJavaObject? activity = null, cache = null;
+        try
+        {
+            activity = unity.GetStatic<UnityEngine.AndroidJavaObject>("currentActivity");
+            cache = activity.Call<UnityEngine.AndroidJavaObject>("getCodeCacheDir");
+            return cache.Call<string>("getAbsolutePath");
+        }
+        finally
+        {
+            cache?.Dispose();
+            activity?.Dispose();
+            unity.Dispose();
+        }
+    }
+#else
     [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+#endif
 
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcCreatePeerConnection(ref Configuration config);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcDeletePeerConnection(int pc);

@@ -109,6 +109,7 @@ public static partial class SharedEnemies
 	{
 		MobileWaveCandidates.Clear();
 		MobileWavesSent.Clear();
+		MobilePirateWaves.Reset();
 		ById.Clear();
 		IdOf.Clear();
 		DataOf.Clear();

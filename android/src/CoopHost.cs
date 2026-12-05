@@ -1,0 +1,586 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Game.Scene.OverWorld;
+using UnityEngine;
+
+namespace PVZCard.Coop.Android;
+
+// The local player uses the same session bridge as remote guests. Only this object
+// advances the room, map votes and turn quorum. Its state lives on Unity's main thread.
+internal sealed partial class CoopHost : IDisposable
+{
+    private const int MaxPlayers = 8;
+
+    private sealed class Member(string id, string name, string identity, string token)
+    {
+        internal string Id = id, Name = name, Identity = identity, Token = token;
+        internal CoopLanServer.Peer? Peer;
+        internal bool Host, Ready, Busy, EventOpen, Entered, Dead, Won, MobileWaves, PirateSummons;
+        internal int Scene = (int)SceneType.Start;
+        internal int San, MaxSan, Money, Damage, HitSequence;
+        internal int Layer = -1, Node = -1;
+        internal bool Connected => Host || Peer is { Closed: false };
+    }
+
+    private readonly CoopConfig _config;
+    private readonly CoopLanServer _server;
+    private readonly UdpClient _beacon;
+    private readonly Member _owner;
+    private readonly List<Member> _members = new();
+    private readonly HashSet<string> _readyForTurn = new();
+    private readonly string _room;
+    private float _beaconAt, _nextRoomHeartbeat, _nextTravelAt;
+    private int _battle, _turn, _seed;
+    private bool _disposed, _resultsReleased;
+    private JsonObject? _travel;
+    private string _event = "";
+    private bool _toStore;
+
+    internal bool Running => _seed != 0;
+    internal string Endpoint { get; }
+    private bool RoomReady => !Running && !CheckpointBusy && _members.All(p => p.Connected && (p.Host || p.Ready));
+    internal bool CanStart => RoomReady && _members.Count > 1;
+    internal bool CanInviteP2p => Running ? _members.Any(p => !p.Connected) : _members.Count < MaxPlayers;
+    internal void AttachP2p(System.IO.Stream stream) => _server.Attach(new FrameChannel(stream));
+
+    internal CoopHost(CoopConfig config)
+    {
+        _config = config;
+        _room = config.Name + " 的房间";
+        _owner = new Member(config.PlayerId, config.Name, config.PlayerId, "") { Host = true, Ready = true };
+        _members.Add(_owner);
+        Endpoint = LocalEndpoint(config.Port);
+        _beacon = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
+        try
+        {
+            _server = new CoopLanServer(config.Port, Receive, Disconnected);
+        }
+        catch
+        {
+            _beacon.Dispose();
+            throw;
+        }
+    }
+
+    internal void Open()
+    {
+        ReadCheckpoints();
+        DeliverLocal("welcome", Welcome(_owner, false));
+        PublishRoom();
+        CoopPlugin.Logger.LogInfo($"[coop] Android room listening at {Endpoint}");
+    }
+
+    internal void Tick()
+    {
+        if (_disposed)
+            return;
+        float now = Time.realtimeSinceStartup;
+        if (now >= _nextRoomHeartbeat)
+        {
+            _nextRoomHeartbeat = now + 20;
+            Broadcast("room", RoomState(), false);
+        }
+        if (now >= _beaconAt)
+        {
+            _beaconAt = now + 1.2f;
+            var packet = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                app = "pvzcoop", room = _room, host = _owner.Id, hostName = _owner.Name,
+                port = _config.Port, count = _members.Count(p => p.Connected), max = MaxPlayers,
+                state = Running ? "run" : "lobby"
+            });
+            try { _beacon.Send(packet, packet.Length, new IPEndPoint(IPAddress.Broadcast, 47777)); }
+            catch (SocketException e) { CoopPlugin.Logger.LogDebug($"[coop] LAN beacon: {e.Message}"); }
+        }
+        TickCheckpoint(now);
+        TickEnemies(now);
+        CheckVotes();
+    }
+
+    internal void StartRun(string? name)
+    {
+        if (!CanStart)
+        {
+            CoopUi.Toast("等待队友加入并准备");
+            return;
+        }
+        name = name?.Trim() ?? "";
+        if (!ValidSaveName(name))
+        {
+            CoopUi.Toast("请输入有效的存档名称");
+            return;
+        }
+        if (_checkpoints.Any(slot => string.Equals(slot.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            CoopUi.Toast("存档名称已存在，请换一个名称");
+            return;
+        }
+        _activeSlot = (Guid.NewGuid().ToString("N"), name);
+        BeginRun(System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue), new JsonObject());
+    }
+
+    private void BeginRun(int seed, JsonObject args, SaveData? localSave = null)
+    {
+        _seed = seed;
+        _battle = _turn = 0;
+        _travel = null;
+        ResetBattle();
+        foreach (var member in _members)
+        {
+            member.Scene = (int)SceneType.Start;
+            member.Ready = member.Host;
+        }
+        args["seed"] = seed;
+        if (localSave != null)
+            CoopCheckpoint.StageLocalRestore(localSave);
+        Broadcast("startRun", args, true);
+        PublishRoom();
+    }
+
+    private JsonObject RoomState() => new()
+    {
+        ["room"] = _room,
+        ["players"] = JsonSerializer.SerializeToNode(_members.Select(p => new
+        {
+            id = p.Id, name = p.Name, host = p.Host, ready = p.Ready, connected = p.Connected,
+            scene = p.Scene, busy = p.Busy, eventOpen = p.EventOpen, inBattle = p.Entered && p.Scene == (int)SceneType.Battle,
+            battleId = _battle, dead = p.Dead, won = p.Won, san = p.San, maxSan = p.MaxSan,
+            money = p.Money, damage = p.Damage, voteLayer = p.Layer, voteNode = p.Node
+        })),
+        ["hpScale"] = _config.MonsterHpPerPlayer,
+        ["atkScale"] = _config.MonsterAtkPerPlayer,
+        ["cfg"] = new JsonObject
+        {
+            ["hp"] = true, ["buffs"] = true, ["turn"] = true, ["panels"] = true,
+            ["dmg"] = true, ["leak"] = true, ["autowin"] = false,
+        }
+    };
+
+    private JsonObject Welcome(Member member, bool rejoining)
+    {
+        var state = RoomState();
+        state["selfId"] = member.Id;
+        state["token"] = member.Token;
+        state["canCancelTurn"] = true;
+        state["androidHost"] = true;
+        state["pirateSync"] = true;
+        state["pirateSummons"] = member.PirateSummons;
+        state["mobileWaves"] = member.MobileWaves;
+        state["ver"] = CoopClient.ProtocolVersion;
+        state["rejoining"] = rejoining;
+        return state;
+    }
+
+    private void Receive(CoopLanServer.Peer peer, string type, JsonNode? payload)
+    {
+        if (_disposed || peer.Closed)
+            return;
+        var member = _members.Find(p => p.Peer == peer);
+        if (member == null)
+        {
+            if (type == "hello" && payload is JsonObject hello)
+                Join(peer, hello);
+            else
+                peer.Dispose();
+            return;
+        }
+        if (payload is JsonObject data)
+            Handle(member, type, data);
+    }
+
+    private void Join(CoopLanServer.Peer peer, JsonObject hello)
+    {
+        if (Read(hello, "ver", "") != CoopClient.ProtocolVersion)
+        {
+            Reject(peer, "notice", new JsonObject { ["text"] = $"联机协议需为 {CoopClient.ProtocolVersion}" });
+            return;
+        }
+        if (Read(hello, "rejoin", false))
+        {
+            string token = Read(hello, "token", "");
+            var previous = _members.Find(p => !p.Connected && p.Id == Read(hello, "id", "") && p.Token == token && token != "");
+            if (previous == null || Running && !Read(hello, "liveRejoin", true))
+            {
+                Reject(peer, "resumeDenied", null);
+                return;
+            }
+            previous.Peer = peer;
+            previous.MobileWaves = Read(hello, "mobileWaves", false);
+            previous.PirateSummons = Read(hello, "pirateSummons", false);
+            peer.Accepted();
+            Send(peer, "welcome", Welcome(previous, true));
+            if (Running)
+            {
+                var resume = _travel?.DeepClone().AsObject() ?? new JsonObject();
+                resume["seed"] = _seed;
+                resume["mapIndex"] = CoopMap.Rogue?.CurrentMapIndex ?? 0;
+                Send(peer, "resume", resume);
+                Send(peer, "resyncData", Resync());
+                if (_preview != null)
+                    Send(peer, "wavePreview", _preview);
+                SendPirateSummons(previous);
+                if (previous.MobileWaves)
+                    SendWaveSnapshot(peer);
+            }
+            else
+                Send(peer, "resumeLobby", null);
+            PublishRoom();
+            return;
+        }
+        if (Running || CheckpointBusy || _members.Count >= MaxPlayers)
+        {
+            Reject(peer, "notice", new JsonObject { ["text"] = Running ? "本局已经开始" : CheckpointBusy ? "正在核对存档" : "房间已满" });
+            return;
+        }
+        string name = Read(hello, "name", "").Trim();
+        if (name.Length == 0) name = "玩家";
+        if (name.Length > 16) name = name[..16];
+        string identity = Read(hello, "checkpointIdentity", "");
+        if (identity.Length > 64) identity = "";
+        if (identity.Length != 0 && _members.Any(p => p.Identity == identity))
+        {
+            Reject(peer, "notice", new JsonObject { ["text"] = "这个玩家已在房间中" });
+            return;
+        }
+        var member = new Member(Guid.NewGuid().ToString("N")[..8], name, identity, Guid.NewGuid().ToString("N"))
+        {
+            Peer = peer,
+            MobileWaves = Read(hello, "mobileWaves", false),
+            PirateSummons = Read(hello, "pirateSummons", false),
+        };
+        peer.Accepted();
+        _members.Add(member);
+        Send(peer, "welcome", Welcome(member, false));
+        PublishRoom();
+    }
+
+    internal void OnLocalMessage(string type, JsonObject data) => Handle(_owner, type, data);
+
+    private void Handle(Member member, string type, JsonObject data)
+    {
+        switch (type)
+        {
+            case "scene":
+                member.Scene = Read(data, "scene", (int)SceneType.Start);
+                member.Busy = Read(data, "busy", false);
+                member.EventOpen = Read(data, "eventOpen", false);
+                break;
+            case "leave" when !member.Host:
+                if (member.Peer is { } leaving)
+                {
+                    leaving.Dispose();
+                    _members.Remove(member);
+                    OnMembersChanged();
+                }
+                return;
+            case "ready" when !Running:
+                member.Ready = member.Host || Read(data, "ready", false);
+                break;
+            case "san" when Running:
+                member.San = Read(data, "san", 0);
+                member.MaxSan = Read(data, "maxSan", 0);
+                member.Money = Read(data, "money", 0);
+                break;
+            case "damage" when Running:
+                member.Damage = Read(data, "total", 0);
+                break;
+            case "vote" when Running && _saving == null && IsOnMap(member):
+                member.Layer = Read(data, "layer", -1);
+                member.Node = Read(data, "node", -1);
+                break;
+            case "battleEntered" when Running && InCurrentBattle(data):
+                member.Entered = true;
+                CheckTurn();
+                break;
+            case "turnReady" when Running && InCurrentBattle(data) && member.Entered && !member.Dead && !member.Won:
+                if (Read(data, "turn", -1) != _turn)
+                    return;
+                _readyForTurn.Add(member.Id);
+                Broadcast("turnState", TurnState(), true);
+                CheckTurn();
+                return;
+            case "turnCancel" when Running && InCurrentBattle(data) && Read(data, "turn", -1) == _turn:
+                _readyForTurn.Remove(member.Id);
+                Deliver(member, "turnCancelAck", new JsonObject { ["battleId"] = _battle, ["turn"] = _turn, ["ready"] = false });
+                Broadcast("turnState", TurnState(), true);
+                return;
+            case "battleWon" when Running && InCurrentBattle(data):
+                member.Won = true;
+                member.Dead = false;
+                _readyForTurn.Remove(member.Id);
+                Broadcast("someoneWon", new JsonObject { ["battleId"] = _battle, ["id"] = member.Id }, true);
+                CheckResults();
+                CheckTurn();
+                break;
+            case "battleDead" when Running && InCurrentBattle(data):
+                member.Dead = true;
+                _readyForTurn.Remove(member.Id);
+                CheckResults();
+                CheckTurn();
+                break;
+            case "resync" when Running:
+                Deliver(member, "resyncData", Resync());
+                if (_preview != null && !member.Host)
+                    Deliver(member, "wavePreview", _preview);
+                if (member.MobileWaves && member.Peer is { } peer)
+                    SendWaveSnapshot(peer);
+                SendPirateSummons(member);
+                return;
+            case "enemyHit" when Running && !member.Host && member.Entered && !member.Dead && !member.Won && InCurrentBattle(data):
+                ReceiveEnemyHit(member, data);
+                return;
+            case "enemyBuffs" when Running && !member.Host && member.Entered && !member.Dead && !member.Won && InCurrentBattle(data):
+                ReceiveEnemyBuffs(data);
+                return;
+            case "pirateHurt" when Running && !member.Host && member.Entered && !member.Dead && !member.Won && InCurrentBattle(data):
+                PirateBoss.ReceiveHostHit(Read(data, "id", 0), Read(data, "damage", 0));
+                return;
+            case "bufferUsed" when Running && member.Entered && !member.Dead && !member.Won:
+                if (member.Host)
+                    Broadcast(type, data, false);
+                else if (EnemySync.TryGetCard(Read(data, "id", 0), out _))
+                    Broadcast(type, data, true);
+                return;
+            case "nodeReplaced" when Running && member.Entered && !member.Dead && !member.Won:
+                if (member.Host)
+                    Broadcast(type, data, false);
+                else
+                    CoopBattle.OnNodeReplaced(data);
+                return;
+            case "checkpointAck" when Running && !member.Host:
+            case "checkpointCheckAck" when !Running && !member.Host:
+                OnCheckpointAck(member, data, type == "checkpointCheckAck");
+                return;
+            case "deckReq":
+                Relay(member, type, data, "target");
+                return;
+            case "deckData":
+                Relay(member, type, data, "to");
+                return;
+            case "watchFollow":
+            case "watchStop":
+            case "watchState":
+                if (!Running || !member.Entered || Read(data, "battle", 0) != _battle ||
+                    type == "watchState" && (member.Dead || member.Won ||
+                        (data["state"] is not JsonObject state || state["cards"] is not JsonArray { Count: <= CoopSpectator.MaxCards })))
+                    return;
+                Relay(member, type, data, "to");
+                return;
+            default:
+                return;
+        }
+        PublishRoom();
+    }
+
+    private void Relay(Member from, string type, JsonObject data, string target)
+    {
+        var to = _members.Find(p => p.Connected && p.Id == Read(data, target, ""));
+        if (to == null || to == from)
+            return;
+        if (type.StartsWith("watch", StringComparison.Ordinal) && !to.Entered)
+            return;
+        data["from"] = from.Id;
+        if (type == "deckData")
+            data["id"] = from.Id;
+        Deliver(to, type, data);
+    }
+
+    private bool InCurrentBattle(JsonObject data) => _battle > 0 && Read(data, "battleId", 0) == _battle;
+    private static bool IsOnMap(Member p) => p.Scene == (int)SceneType.OverWorld && !p.EventOpen && !p.Busy;
+    private IEnumerable<Member> Connected => _members.Where(p => p.Connected);
+
+    private void CheckVotes()
+    {
+        if (!Running || _saving != null || Time.realtimeSinceStartup < _nextTravelAt ||
+            _owner.Layer < 0 || _owner.Node < 0 ||
+            Connected.Any(p => !IsOnMap(p) || p.Layer != _owner.Layer || p.Node != _owner.Node))
+            return;
+        if (SceneSwitcher.Instance is not { IsSwitching: false, CurrentSceneType: SceneType.OverWorld } ||
+            CoopMap.Rogue is not { } rogue)
+            return;
+        var layers = rogue.mapManager?.GetMap()?.GetLayerList();
+        int layer = _owner.Layer, index = _owner.Node;
+        MapNode? node = layers != null && layer < layers.Count ? layers[layer].GetNodeByNodeIndex(index) : null;
+        ResetBattle();
+        if (node == null || node.IsVisited || !node.IsSelectable)
+        {
+            PublishRoom();
+            return;
+        }
+        _event = "";
+        _toStore = false;
+        CoopSession.LastBattleConfig = "";
+        _nextTravelAt = Time.realtimeSinceStartup + 2;
+        _turn = 0;
+        _travel = new JsonObject
+        {
+            ["layer"] = layer, ["node"] = index, ["mapIndex"] = rogue.CurrentMapIndex,
+            ["battleId"] = ++_battle, ["travelSerial"] = _battle,
+            ["battleSeed"] = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue),
+            ["players"] = Connected.Count()
+        };
+        DeliverLocal("travel", _travel);
+        _travel["config"] = CoopSession.LastBattleConfig;
+        _travel["event"] = _event;
+        _travel["toStore"] = _toStore;
+        Broadcast("travel", _travel, false);
+        PublishRoom();
+    }
+
+    internal void CaptureEvent(string id) { if (CoopMap.ApplyingTravel) _event = id; }
+    internal void CaptureEventRoute(bool toStore) { if (CoopMap.ApplyingTravel) _toStore = toStore; }
+
+    private void ResetBattle()
+    {
+        _resultsReleased = false;
+        _readyForTurn.Clear();
+        ResetEnemyAuthority();
+        foreach (var p in _members)
+        {
+            p.Layer = p.Node = -1;
+            p.Entered = p.Dead = p.Won = false;
+            p.Damage = p.HitSequence = 0;
+        }
+    }
+
+    private JsonObject TurnState() => new()
+    {
+        ["battleId"] = _battle, ["turn"] = _turn,
+        ["ready"] = JsonSerializer.SerializeToNode(_readyForTurn)
+    };
+
+    private JsonObject Resync()
+    {
+        var data = TurnState();
+        data["scene"] = _owner.Scene;
+        data["players"] = RoomState()["players"]?.DeepClone();
+        data["hp"] = EnemySnapshot();
+        return data;
+    }
+
+    private void CheckTurn()
+    {
+        if (!Running || _battle <= 0 || _resultsReleased)
+            return;
+        var fighting = Connected.Where(p => !p.Dead && !p.Won).ToList();
+        if (fighting.Count == 0 || fighting.Any(p => !p.Entered || !_readyForTurn.Contains(p.Id)))
+            return;
+        var turn = new JsonObject { ["battleId"] = _battle, ["turn"] = _turn };
+        _turn++;
+        _readyForTurn.Clear();
+        Broadcast("turnExecute", turn, true);
+        Broadcast("turnState", TurnState(), true);
+    }
+
+    private void CheckResults()
+    {
+        if (_resultsReleased || !Running)
+            return;
+        if (Connected.All(p => p.Dead))
+        {
+            _seed = 0;
+            ResetBattle();
+            Broadcast("runOver", new JsonObject { ["reason"] = "all_dead" }, true);
+        }
+        else if (Connected.Any(p => p.Won) && Connected.All(p => p.Won || p.Dead))
+        {
+            _resultsReleased = true;
+            Broadcast("allWon", new JsonObject { ["battleId"] = _battle }, true);
+        }
+    }
+
+    private void Disconnected(CoopLanServer.Peer peer)
+    {
+        if (_disposed)
+            return;
+        var member = _members.Find(p => p.Peer == peer);
+        if (member == null)
+            return;
+        member.Peer = null;
+        if (!Running)
+            _members.Remove(member);
+        OnMembersChanged();
+    }
+
+    private void OnMembersChanged()
+    {
+        if (_saving is { Restore: not null })
+            CancelCheckpoint("队员状态已变动，请重新点继续游戏");
+        else if (_saving != null)
+            RequeueCheckpoint();
+        _readyForTurn.IntersectWith(Connected.Select(p => p.Id));
+        CheckTurn();
+        CheckResults();
+        PublishRoom();
+    }
+
+    private void PublishRoom() => Broadcast("room", RoomState(), true);
+
+    private void Deliver(Member member, string type, JsonObject? payload)
+    {
+        if (member.Host)
+            DeliverLocal(type, payload);
+        else if (member.Peer is { } peer)
+            Send(peer, type, payload);
+    }
+
+    private static void DeliverLocal(string type, JsonObject? payload) => CoopRuntime.Bridge?.OnMessage(type, payload);
+
+    private void Broadcast(string type, JsonObject? payload, bool local)
+    {
+        var frame = Encode(type, payload);
+        foreach (var member in _members)
+            member.Peer?.Send(frame);
+        if (local)
+            DeliverLocal(type, payload);
+    }
+
+    private static string Encode(string type, JsonObject? payload) =>
+        JsonSerializer.Serialize(new { t = type, d = payload });
+    private static void Send(CoopLanServer.Peer peer, string type, JsonObject? data) => peer.Send(Encode(type, data));
+
+    private static void Reject(CoopLanServer.Peer peer, string type, JsonObject? data)
+    {
+        Send(peer, type, data);
+        peer.Finish();
+    }
+
+    internal static T Read<T>(JsonObject data, string key, T fallback) =>
+        data[key] is JsonValue value && value.TryGetValue<T>(out var parsed) && parsed is not null ? parsed : fallback;
+
+    private static string LocalEndpoint(int port)
+    {
+        try
+        {
+            var ips = NetworkInterface.GetAllNetworkInterfaces()
+                .Where(i => i.OperationalStatus == OperationalStatus.Up && i.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .OrderByDescending(i => i.Name.StartsWith("wlan", StringComparison.Ordinal))
+                .SelectMany(i => i.GetIPProperties().UnicastAddresses)
+                .Select(i => i.Address)
+                .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
+            return ips.FirstOrDefault() is { } address ? $"{address}:{port}" : $"本机端口 {port}";
+        }
+        catch { return $"本机端口 {port}"; }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        if (Running)
+            foreach (var member in Connected.Where(p => !p.Host))
+            {
+                Send(member.Peer!, "runOver", new JsonObject { ["reason"] = "host_left" });
+                member.Peer!.Finish();
+            }
+        _server.Dispose();
+        _beacon.Dispose();
+    }
+}

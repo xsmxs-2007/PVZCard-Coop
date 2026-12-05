@@ -20,7 +20,7 @@ using UnityEngine;
 
 namespace PVZCard.Coop;
 
-public class CoopSession
+public partial class CoopSession
 {
 	public class HelloMsg
 	{
@@ -648,6 +648,7 @@ public class CoopSession
 		Server.PeerMessage += OnPeerMessage;
 		Server.PeerClosed += OnPeerClosed;
 		Mode = CoopMode.Host;
+		CoopUI.ResetLobbySavePicker();
 		Port = Server.Port;
 		Players.Clear();
 		PlayerState item = new PlayerState
@@ -695,7 +696,9 @@ public class CoopSession
 				var payload = new
 				{
 					name = CoopConfig.Current.name,
-					ver = CoopVersion.Value
+					ver = CoopVersion.Value,
+					checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+					pirateSummons = true
 				};
 				Link.Send(Env.Make("hello", payload));
 				Status = "正在加入房间...";
@@ -734,7 +737,13 @@ public class CoopSession
 			return;
 		}
 		ReconnectAttempts = 0;
-		Link.Send(Env.Make("hello", new { name = CoopConfig.Current.name, ver = CoopVersion.Value }));
+		Link.Send(Env.Make("hello", new
+		{
+			name = CoopConfig.Current.name,
+			ver = CoopVersion.Value,
+			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			pirateSummons = true
+		}));
 		Status = "P2P 已连接，正在加入房间…";
 		Log.Info("joining via P2P");
 	}
@@ -966,6 +975,11 @@ public class CoopSession
 
 	public void RequestStartRun()
 	{
+		StartNamedRun("联机存档 " + DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss"));
+	}
+
+	internal void StartNamedRun(string name)
+	{
 		if (IsHost && !RunActive)
 		{
 			if (!AllReady)
@@ -973,6 +987,18 @@ public class CoopSession
 				LastError = "还有玩家没有准备";
 				return;
 			}
+			name = CoopSaveFile.NormalizeName(name);
+			if (!CoopSaveFile.ValidName(name))
+			{
+				LastError = "请输入有效的存档名称";
+				return;
+			}
+			if (CoopSaveFile.ListSlots().Any(slot => string.Equals(slot.Name, name, StringComparison.OrdinalIgnoreCase)))
+			{
+				LastError = "存档名称已存在，请换一个名称";
+				return;
+			}
+			LastError = "";
 			int seed = (Seed = Math.Abs(Guid.NewGuid().GetHashCode()) % 1000000000);
 			RunActive = true;
 			RunStarting = true;
@@ -981,11 +1007,11 @@ public class CoopSession
 			SeedHostSpeed();
 			BroadcastRoom(immediate: true);
 			Log.Info("host start run seed=" + seed);
-			StartLocalRun();
+			StartLocalRun(new CoopSave { slotId = Guid.NewGuid().ToString("N"), name = name });
 		}
 	}
 
-	private void StartLocalRun()
+	private void StartLocalRun(CoopSave namedSave = null)
 	{
 		try
 		{
@@ -997,6 +1023,7 @@ public class CoopSession
 		{
 		}
 		ResetRunLocal();
+		activeNamedSave = namedSave;
 		RunActive = true;
 		RunStarting = true;
 		try
@@ -1030,6 +1057,7 @@ public class CoopSession
 
 	public void ResetRunLocal()
 	{
+		ClearNamedSave();
 		RunActive = false;
 		RunStarting = false;
 		InBattle = false;
@@ -1618,6 +1646,7 @@ public class CoopSession
 		case 8:
 			if (t == "deckData")
 			{
+				if (RecordSaveReply(peer, env.d)) break;
 				try
 				{
 					if (env.d?.Value<bool?>("relicsOnly") != true)
@@ -1683,9 +1712,29 @@ public class CoopSession
 			FinishReconnect(ok: false);
 			return;
 		}
+		if (t == "checkpointReq" || t == "checkpointCheck")
+		{
+			HandleMobileCheckpoint(env.d, t == "checkpointCheck");
+			return;
+		}
+		if (t == "startRun" && env.d?["checkpoint"] != null)
+		{
+			RestoreMobileCheckpoint(env.d);
+			return;
+		}
 		if (t == "pirateState")
 		{
 			SharedEnemies.ReceivePirateState(env.d);
+			return;
+		}
+		if (t == "wavePreview")
+		{
+			P_MobileWavePreview.Receive(this, env.d);
+			return;
+		}
+		if (t == "pirateSummons")
+		{
+			MobilePirateWaves.Receive(this, env.d);
 			return;
 		}
 		if (CoopSpectator.Handles(t))
@@ -1807,6 +1856,7 @@ public class CoopSession
 				Seed = env.d?["seed"]?.ToObject<int>() ?? Seed;
 				bool valueOrDefault3 = env.d?["resume"]?.ToObject<bool>() == true;
 				int valueOrDefault4 = (env.d?["mapIndex"]?.ToObject<int>()).GetValueOrDefault();
+				string savedPlayerJson = null;
 				if (valueOrDefault3)
 				{
 					try
@@ -1825,6 +1875,7 @@ public class CoopSession
 									_pendingRestoreSan = jArray[i]?["san"]?.ToObject<int>() ?? (-1);
 									_pendingRestoreMaxSan = jArray[i]?["maxSan"]?.ToObject<int>() ?? (-1);
 									_pendingRestoreMoney = jArray[i]?["money"]?.ToObject<int>() ?? (-1);
+									savedPlayerJson = jArray[i]?["playerJson"]?.ToObject<string>();
 									try
 									{
 										_pendingRestoreCards = jArray[i]?["cards"]?.ToObject<List<int>>();
@@ -1859,7 +1910,7 @@ public class CoopSession
 				bool flag = false;
 				if (!string.IsNullOrEmpty(text8))
 				{
-					flag = ApplyRemoteSave(text8);
+					flag = ApplyRemoteSave(text8, savedPlayerJson);
 					if (flag)
 					{
 						_pendingMapIndex = -1;
@@ -1901,6 +1952,8 @@ public class CoopSession
 				{
 					CoopConfig.Current.id = text2;
 					reconnectToken = env.d.Value<string>("token") ?? reconnectToken;
+					MobileRoom = env.d.Value<bool?>("androidHost") == true;
+					MobilePirateSummons = env.d.Value<bool?>("pirateSummons") == true;
 				}
 				RoomName = env.d?["room"]?.ToObject<string>() ?? "房间";
 				ReadPlayers(env.d?["players"]);
@@ -1961,7 +2014,8 @@ public class CoopSession
 			case 'd':
 				if (t == "deckReq" && env.d?["target"]?.ToObject<string>() == CoopConfig.Current.id)
 				{
-					SendDeckData(env.d?["from"]?.ToObject<string>(), env.d?.Value<bool?>("relicsOnly") == true);
+					SendDeckData(env.d?["from"]?.ToObject<string>(), env.d?.Value<bool?>("relicsOnly") == true,
+						env.d?.Value<string>("saveRequest"));
 				}
 				break;
 			case 'r':
@@ -2343,19 +2397,8 @@ public class CoopSession
 				}
 			}
 		}
-		if (_pendingSaveAt > 0f && Time.realtimeSinceStartup >= _pendingSaveAt)
-		{
-			_pendingSaveAt = -1f;
-			try
-			{
-				DoSave();
-			}
-			catch (Exception ex3)
-			{
-				Log.Error("do save: " + ex3.Message);
-			}
-		}
 		PollLocalState(dt);
+		TickNamedSave();
 		if (_pendingMapIndex >= 0)
 		{
 			SceneSwitcher instance2 = SceneSwitcher.Instance;
@@ -3593,37 +3636,6 @@ public class CoopSession
 		return null;
 	}
 
-	public void RequestSave()
-	{
-		RogueManager instance = BaseMonoManager<RogueManager>.Instance;
-		if (instance == null || instance.player == null || instance.player.data == null || instance.player.data.Health <= 0)
-		{
-			CoopUI.Notify("阵亡状态无法保存，复活后再试", new Color(1f, 0.6f, 0.45f));
-			return;
-		}
-		try
-		{
-			for (int i = 0; i < Players.Count; i++)
-			{
-				PlayerState playerState = Players[i];
-				if (playerState != null && !playerState.host && playerState.connected && !string.IsNullOrEmpty(playerState.id))
-				{
-					Server?.Broadcast(Env.Make("deckReq", new
-					{
-						target = playerState.id,
-						from = "save"
-					}));
-				}
-			}
-		}
-		catch (Exception ex)
-		{
-			Log.Error("save deck req: " + ex.Message);
-		}
-		_pendingSaveAt = Time.realtimeSinceStartup + 0.8f;
-		Log.Info("host save requested (waiting decks)");
-	}
-
 	private void DoSave()
 	{
 		RogueManager instance = BaseMonoManager<RogueManager>.Instance;
@@ -3635,16 +3647,14 @@ public class CoopSession
 		try
 		{
 			ForceSave = true;
-			SaveManager instance2 = BaseMonoManager<SaveManager>.Instance;
-			if (instance2 != null)
-			{
-				instance2.SaveCurrent(instance);
-			}
 			CoopSave coopSave = new CoopSave
 			{
+				slotId = activeNamedSave.slotId,
+				name = activeNamedSave.name,
+				gameJson = CoopSaveFile.Capture(instance),
 				seed = Seed,
 				mapIndex = ((BaseMonoManager<RogueManager>.Instance != null) ? BaseMonoManager<RogueManager>.Instance.CurrentMapIndex : MapIndex),
-				savedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+				savedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
 			};
 			for (int i = 0; i < Players.Count; i++)
 			{
@@ -3688,7 +3698,11 @@ public class CoopSession
 				}
 				else
 				{
-					List<int> list = CachedDeck(playerState);
+					var previous = activeNamedSave.players.FirstOrDefault(p => p != null && !p.host &&
+						(p.id == playerState.id || p.name == playerState.name));
+					savedPlayerJson.TryGetValue(playerState.id, out coopSavePlayer.playerJson);
+					if (!playerState.connected) coopSavePlayer.playerJson ??= previous?.playerJson;
+					List<int> list = !playerState.connected && previous != null ? previous.cards : CachedDeck(playerState);
 					if (list != null)
 					{
 						coopSavePlayer.cards.AddRange(list);
@@ -3710,7 +3724,9 @@ public class CoopSession
 				});
 			}
 			CoopSaveFile.Write(coopSave);
-			CoopUI.Notify("已保存本局（" + coopSave.players.Count + " 人，含离线）");
+			activeNamedSave = coopSave;
+			CoopUI.ResetLobbySavePicker();
+			CoopUI.Notify("已保存「" + coopSave.name + "」");
 			Log.Info("host save done players=" + coopSave.players.Count + " decks=" + coopSave.players.FindAll((CoopSavePlayer x) => x.cards != null && x.cards.Count > 0).Count);
 		}
 		catch (Exception ex2)
@@ -3744,14 +3760,19 @@ public class CoopSession
 
 	public void RequestLoadSave()
 	{
-		if (!IsHost || RunActive)
+		RequestNamedLoadSave(CoopSaveFile.ListSlots().FirstOrDefault()?.Id);
+	}
+
+	internal void RequestNamedLoadSave(string slotId)
+	{
+		if (!IsHost || RunActive || RunStarting)
 		{
 			return;
 		}
-		CoopSave coopSave = CoopSaveFile.Read();
+		CoopSave coopSave = CoopSaveFile.Read(slotId);
 		if (coopSave == null)
 		{
-			CoopUI.Notify("没有找到联机存档（房主先「保存本局」）", new Color(1f, 0.6f, 0.45f), 4f);
+			CoopUI.Notify("没有找到联机存档，请在局内设置中保存游戏", new Color(1f, 0.6f, 0.45f), 4f);
 			return;
 		}
 		int count = RoomIds().Count;
@@ -3776,9 +3797,11 @@ public class CoopSession
 	{
 		CoopSave pendingLoad = _pendingLoad;
 		_pendingLoad = null;
-		if (pendingLoad != null)
+		if (pendingLoad != null && IsHost && !RunActive && !RunStarting)
 		{
-			ApplyLoadSave(pendingLoad);
+			if (RoomIds().Count > pendingLoad.players.Count)
+				CoopUI.Notify("当前房间人数超过该存档的席位数");
+			else ApplyLoadSave(pendingLoad);
 		}
 	}
 
@@ -3792,16 +3815,8 @@ public class CoopSession
 	{
 		try
 		{
-			SaveData saveData = null;
-			try
-			{
-				saveData = SaveUtils.Load<SaveData>("saveName");
-			}
-			catch (Exception ex)
-			{
-				Log.Error("load save data: " + ex.Message);
-			}
-			if (saveData == null)
+			SaveData saveData = CoopSaveFile.ReadGame(save.gameJson);
+			if (!CoopSaveFile.Matches(save, saveData))
 			{
 				CoopUI.Notify("游戏存档不存在或已损坏，无法继续", new Color(1f, 0.55f, 0.45f), 4f);
 				return;
@@ -3814,13 +3829,13 @@ public class CoopSession
 					CoopSavePlayer coopSavePlayer = save.players[i];
 					if (coopSavePlayer != null && !coopSavePlayer.host)
 					{
-						list.Add(new { coopSavePlayer.id, coopSavePlayer.name, coopSavePlayer.san, coopSavePlayer.maxSan, coopSavePlayer.money, coopSavePlayer.cards });
+						list.Add(new { coopSavePlayer.id, coopSavePlayer.name, coopSavePlayer.san, coopSavePlayer.maxSan, coopSavePlayer.money, coopSavePlayer.cards, coopSavePlayer.playerJson });
 					}
 				}
 			}
 			Seed = save.seed;
 			MapIndex = save.mapIndex;
-			bool hasSave = BroadcastSaveFile();
+			bool hasSave = BroadcastSaveFile(save.gameJson);
 			Log.Info("resume coop save: seed=" + save.seed + " map=" + save.mapIndex + " guests=" + list.Count + " hasSave=" + hasSave);
 			try
 			{
@@ -3832,7 +3847,6 @@ public class CoopSession
 					hasSave = hasSave,
 					players = list
 				});
-				Log.Info("resume payload: " + ((envelope.d != null) ? envelope.d.ToString(Formatting.None) : "null"));
 				Server?.Broadcast(envelope);
 			}
 			catch (Exception ex2)
@@ -3849,6 +3863,7 @@ public class CoopSession
 			{
 			}
 			ResetRunLocal();
+			activeNamedSave = save;
 			RunActive = true;
 			RunStarting = true;
 			try
@@ -3875,17 +3890,10 @@ public class CoopSession
 		}
 	}
 
-	private bool BroadcastSaveFile()
+	private bool BroadcastSaveFile(string text2)
 	{
 		try
 		{
-			string text = Path.Combine(Application.persistentDataPath, "Saves", "saveName.json");
-			if (!File.Exists(text))
-			{
-				Log.Error("resume: host save file missing: " + text);
-				return false;
-			}
-			string text2 = File.ReadAllText(text);
 			if (string.IsNullOrEmpty(text2))
 			{
 				Log.Error("resume: host save file empty");
@@ -3938,17 +3946,21 @@ public class CoopSession
 		return stringBuilder.ToString();
 	}
 
-	private bool ApplyRemoteSave(string json)
+	private bool ApplyRemoteSave(string json, string playerJson)
 	{
 		try
 		{
-			string text = Path.Combine(Application.persistentDataPath, "Saves");
-			Directory.CreateDirectory(text);
-			File.WriteAllText(Path.Combine(text, "saveName.json"), json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-			SaveData saveData = null;
+			SaveData saveData = CoopSaveFile.ReadGame(json);
 			try
 			{
-				saveData = SaveUtils.Load<SaveData>("saveName");
+				if (saveData != null && !string.IsNullOrEmpty(playerJson) &&
+					CoopSaveFile.ReadPlayer(playerJson) is { } playerData)
+				{
+					saveData.playerData = playerData;
+					_pendingRestoreCards = null;
+					_pendingRestoreSan = _pendingRestoreMaxSan = _pendingRestoreMoney = -1;
+					ResumeFlow = false;
+				}
 			}
 			catch (Exception ex)
 			{
@@ -4019,13 +4031,20 @@ public class CoopSession
 			?? player?.data?.itemData?.ToList() ?? new List<ItemType>();
 	}
 
-	private void SendDeckData(string to, bool relicsOnly = false)
+	private void SendDeckData(string to, bool relicsOnly = false, string saveRequest = null)
 	{
 		List<string> list = new List<string>();
 		List<CardData> snapshots = new List<CardData>();
+		string playerJson = null;
 		try
 		{
-			List<CardData> list2 = BaseMonoManager<RogueManager>.Instance?.player?.data?.inventoryData;
+			var playerData = BaseMonoManager<RogueManager>.Instance?.player?.data;
+			if (saveRequest != null)
+			{
+				if (playerData == null) return;
+				playerJson = CoopSaveFile.WritePlayer(playerData);
+			}
+			List<CardData> list2 = playerData?.inventoryData;
 			if (!relicsOnly && list2 != null)
 			{
 				foreach (CardData item in list2)
@@ -4045,6 +4064,7 @@ public class CoopSession
 		catch (Exception ex)
 		{
 			Log.Error("deck data: " + ex.Message);
+			if (saveRequest != null) return;
 		}
 		Envelope envelope = Env.Make("deckData", new
 		{
@@ -4054,7 +4074,9 @@ public class CoopSession
 			details = snapshots.Count == list.Count ? snapshots : null,
 			relicsOnly,
 			relics = relicsOnly ? LocalRelics() : null,
-			to = to
+			to = to,
+			saveRequest,
+			playerJson
 		});
 		if (IsHost)
 		{
@@ -5079,7 +5101,9 @@ public class CoopSession
 			id = CoopConfig.Current.id,
 			ver = CoopVersion.Value,
 			token = reconnectToken,
-			rejoin = true
+			rejoin = true,
+			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			pirateSummons = true
 		}));
 		Log.Info(UsingP2p ? "P2P reconnect hello sent" : "reconnect hello sent");
 	}
