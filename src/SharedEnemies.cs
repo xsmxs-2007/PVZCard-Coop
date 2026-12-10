@@ -470,7 +470,7 @@ public static partial class SharedEnemies
 
 	public static void MergeBuffIntent(int id, List<BuffEntry> buffs)
 	{
-		if (!ById.TryGetValue(id, out var value) || value == null || value.cardData == null || buffs == null)
+		if (!ById.TryGetValue(id, out var value) || value == null || value.cardData is not { IsEnemy: true } || buffs == null)
 		{
 			return;
 		}
@@ -495,7 +495,11 @@ public static partial class SharedEnemies
 					{
 						continue;
 					}
-					if (IsBufferBuff(cardBuff))
+					if (cardBuff is Buff_Power or Buff_TempPower && buffEntry.l < 0)
+					{
+						cardBuff.Layer = Math.Max(0, cardBuff.Layer + buffEntry.l);
+					}
+					else if (IsBufferBuff(cardBuff))
 					{
 						if (buffEntry.l < cardBuff.Layer)
 						{
@@ -507,7 +511,7 @@ public static partial class SharedEnemies
 						cardBuff.Layer += Math.Min(buffEntry.l, cardBuff.MaxLayer);
 					}
 				}
-				else
+				else if (buffEntry.l > 0)
 				{
 					var added = skillManager.AddCardBuff(buffEntry.n, Mathf.Max(1, buffEntry.l));
 					if (added != null && added.Layer != buffEntry.l)
@@ -561,6 +565,14 @@ public static partial class SharedEnemies
 			return IdOf.TryGetValue(card, out id);
 		}
 		return false;
+	}
+
+	internal static void ReportPowerReduction(CardBuff buff, int previousLayer)
+	{
+		var session = CoopSession.I;
+		if (!Active || !BuffsOn || ApplyingRemote || session.IsHost || buff.Layer >= previousLayer ||
+			buff.SkillSO == null || buff.card?.cardData is not { IsEnemy: true } || !TryGetIdOf(buff.card, out int id)) return;
+		SendBuffs(id, new List<BuffEntry> { new() { n = buff.SkillSO.name, l = buff.Layer - previousLayer } }, -1);
 	}
 
 	public static void ReportBufferUsed(Card card, int layer)
@@ -897,7 +909,8 @@ public static partial class SharedEnemies
 		{
 			foreach (KeyValuePair<Type, CardSkillBase> item in new List<KeyValuePair<Type, CardSkillBase>>(skillManager.GetSkillDic()))
 			{
-				if (!(item.Value is CardBuff cardBuff) || cardBuff.SkillSO == null || !cardBuff.IsDebuff)
+				if (!(item.Value is CardBuff cardBuff) || cardBuff.SkillSO == null ||
+					(!cardBuff.IsDebuff && cardBuff is not (Buff_Power or Buff_TempPower)))
 				{
 					continue;
 				}
@@ -934,7 +947,7 @@ public static partial class SharedEnemies
 						{
 							continue;
 						}
-						if (cardBuff2.IsDebuff)
+						if (cardBuff2.IsDebuff || cardBuff2 is Buff_Power or Buff_TempPower)
 						{
 							cardBuff2.Layer = buffEntry.l;
 						}
@@ -1005,8 +1018,8 @@ public static partial class SharedEnemies
 	{
 		int total = 0;
 		foreach (var pair in ById)
-			if (!LocalEscapes.Contains(pair.Key))
-				total += Math.Max(0, pair.Value.cardData.Health);
+			if (!LocalEscapes.Contains(pair.Key) && pair.Value?.cardData is { IsEnemy: true } data)
+				total += Math.Max(0, data.Health);
 		return total;
 	}
 
@@ -1157,7 +1170,7 @@ public static partial class SharedEnemies
 	private static void ApplyHp(Card card, int hp, string by = null, int def = -1)
 	{
 		CardData cardData = card.cardData;
-		if (cardData == null)
+		if (cardData is not { IsEnemy: true })
 		{
 			return;
 		}

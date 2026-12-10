@@ -78,6 +78,13 @@ internal static class EnemySync
     internal static bool ConsumeRemoteLethalHit(AttackData attack) =>
         attack != null && RemoteLethalHits.Remove(attack.Pointer);
 
+    internal static void OnCharm(CardData data)
+    {
+        if (!Active || !data.IsEnemy || CoopRuntime.Host is not { } host ||
+            !DataOf.TryGetValue(data, out int id)) return;
+        host.PublishCharm(id, data);
+    }
+
     internal static (long Remaining, long Capacity) BattleHealth()
     {
         long remaining = 0;
@@ -529,6 +536,7 @@ internal static class EnemySync
         {
             if (!DataOf.TryGetValue(data, out var id))
                 return;
+            if (newHp <= 0 && Dead.Contains(id)) return;
 
             if (newHp < oldHp)
                 LocalDamage += oldHp - newHp;
@@ -678,7 +686,7 @@ internal static class EnemySync
     internal static void ApplyHostStats(Card card, int hp, int max, int atk)
     {
         var data = card.cardData;
-        if (data == null)
+        if (data is not { IsEnemy: true })
             return;
 
         _applying = true;
@@ -699,7 +707,7 @@ internal static class EnemySync
     internal static void ApplyMax(Card card, int max, int atk)
     {
         var data = card.cardData;
-        if (data == null)
+        if (data is not { IsEnemy: true })
             return;
 
         _applying = true;
@@ -788,6 +796,7 @@ internal static class EnemySync
 
             CoopPlugin.Logger.LogInfo(
                 $"[coop] enemyHp remote id={id} hp={hp} def={def} by={by} (local before={card.cardData.Health})");
+            if (!card.cardData.IsEnemy) return;
             CoopDamageFeedback.Show(card, hp, def, by);
             ApplyHp(card, hp, def);
         }
@@ -861,6 +870,7 @@ internal static class EnemySync
 
                 if (ById.TryGetValue(id, out var card) && card != null)
                 {
+                    if (card.cardData is not { IsEnemy: true }) continue;
                     Forget(id, card);
                     var driver = FindDriver(card);
                     if (driver != null && !driver.IsDead)
@@ -979,7 +989,7 @@ internal static class EnemySync
     private static void ApplyHp(Card card, int hp, int def)
     {
         var data = card.cardData;
-        if (data == null)
+        if (data is not { IsEnemy: true })
             return;
 
         if (IdOf.TryGetValue(card, out var goneCheck) && Gone.Contains(goneCheck))
@@ -1001,8 +1011,6 @@ internal static class EnemySync
 
                 if (PirateBoss.IsSharedShip(card))
                 {
-                    if (data.Health > 0)
-                        data.Health = 0;
                     PirateBoss.RequestShipDeath(card);
                 }
                 else
@@ -1036,7 +1044,7 @@ internal static class EnemySync
     }
 
     /// <summary>PC reads Card.driver by reflection; on IL2CPP that field is private, so scan instead.</summary>
-    private static void Kill(Card card)
+    internal static void Kill(Card card)
     {
         try
         {

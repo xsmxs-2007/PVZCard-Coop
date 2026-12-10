@@ -24,6 +24,7 @@ internal static class CoopSkin
     private static GUIStyle field;
     private static Texture2D mapButton;
     private static Rect mapButtonUv;
+    internal static float FrameOpacity = 1f;
 
     internal static void Label(Rect rect, string text, int size = 17, Color? color = null,
         TextAnchor align = TextAnchor.MiddleLeft, bool bold = false, bool fit = false)
@@ -131,8 +132,11 @@ internal static class CoopSkin
     {
         if (Event.current.type != EventType.Repaint) return;
         var interactive = GUI.enabled;
+        var tint = GUI.color;
         GUI.enabled = true;
+        GUI.color = new Color(tint.r, tint.g, tint.b, tint.a * FrameOpacity);
         GetFrame(surface).Draw(rect, GUIContent.none, false, false, false, false);
+        GUI.color = tint;
         GUI.enabled = interactive;
     }
 

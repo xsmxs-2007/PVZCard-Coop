@@ -18,7 +18,6 @@ public static partial class CoopUI
     private static readonly System.Reflection.FieldInfo NodeFrame = AccessTools.Field(typeof(MapNodeEntity), "meshRenderer");
     private static readonly System.Reflection.FieldInfo ButtonRestScale = AccessTools.Field(typeof(ButtonScale), "baseScale");
     private static readonly Dictionary<(int Layer, int Node), Renderer> VoteNodes = new();
-    private static readonly List<Rect> voteLabels = new(CoopSession.MaxPlayers);
     private static readonly List<(string Name, Color Color, float Width)> voteNames = new(CoopSession.MaxPlayers);
     private static readonly List<(int Start, int End, float Width)> voteRows = new(CoopSession.MaxPlayers);
     private static float refreshMapAt;
@@ -135,6 +134,21 @@ public static partial class CoopUI
         finally { GUI.matrix = previous; }
     }
 
+    private static void DrawSpectatorDetails(CoopSession session)
+    {
+        if (Event.current.type != EventType.Repaint || CoopSpectator.Current is not { } view) return;
+        var strip = new Rect((Width - 488) / 2, 12, 488, 36);
+        string name = session.Players.Find(player => player.id == CoopSpectator.Target)?.name;
+        string phase = view.executing ? "僵尸回合" : view.ready ? "已准备" : "出牌中";
+        Frame(strip, Surface.Inset);
+        Label(strip, $"{Short(name, 12)} · 第 {view.turn + 1} 回合 · {phase} · 阳光 {view.sun}/{view.maxSun}", 17, Cream, TextAnchor.MiddleCenter);
+        if (CoopSpectator.CardAt(Input.mousePosition) is not { } card) return;
+        var info = new Rect(strip.x, strip.yMax + 4, strip.width, 34);
+        Frame(info, Surface.Inset);
+        Label(info, $"{Short(card.name ?? card.type.ToString(), 16)} · 生命 {card.hp}/{card.maxHp} · 护甲 {card.armor} · 攻击 {card.attack}",
+            16, Cream, TextAnchor.MiddleCenter);
+    }
+
     private static void DrawTurnStatus(CoopSession session)
     {
         int active = 0, ready = 0;
@@ -153,11 +167,11 @@ public static partial class CoopUI
         var strip = new Rect((Width - 310) / 2, 12, 310, 35);
         Frame(strip, Surface.Inset);
         Outlined(strip, status, 18, session.LocalDead ? Danger : Cream);
-        if (session.IsClient && session.LocalReady && !session.Executing && !session.LocalDead && !session.LocalWon)
+        if ((session.IsClient || session.IsHost) && !session.Reconnecting && !session.LocalDead && !session.LocalWon)
         {
             var sync = new Rect(strip.center.x - 90, strip.yMax + 4, 180, 30);
             CapturePointer(sync);
-            if (Button(sync, "与房主同步进度", size: 14)) session.RequestResync();
+            if (Button(sync, "立即同步", size: 14)) session.RequestResync();
         }
     }
 
@@ -394,9 +408,6 @@ public static partial class CoopUI
         var cam = Camera.main;
         if (cam == null) return;
         var session = CoopSession.I;
-        voteLabels.Clear();
-        voteLabels.AddRange(HitAreas);
-        voteLabels.Sort((a, b) => a.y.CompareTo(b.y));
         foreach (var pair in VoteNodes)
         {
             var frame = pair.Value;
@@ -430,17 +441,6 @@ public static partial class CoopUI
             float height = voteRows.Count * rowHeight;
             var group = new Rect(Mathf.Clamp(node.center.x - groupWidth / 2, 4, Width - groupWidth - 4),
                 Mathf.Clamp(node.yMax - rowHeight * .44f, 4, Height - height - 4), groupWidth, height);
-            var above = group;
-            foreach (var placed in voteLabels)
-                if (group.Overlaps(placed)) group.y = placed.yMax + 2;
-            if (group.yMax > Height - 4)
-            {
-                for (int i = voteLabels.Count - 1; i >= 0; i--)
-                    if (above.Overlaps(voteLabels[i])) above.y = voteLabels[i].yMin - height - 2;
-                group.y = Mathf.Max(4, above.y);
-            }
-            voteLabels.Add(group);
-            voteLabels.Sort((a, b) => a.y.CompareTo(b.y));
             float y = group.y;
             foreach (var row in voteRows)
             {

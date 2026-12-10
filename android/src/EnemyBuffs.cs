@@ -98,6 +98,7 @@ internal static class EnemyBuffs
                 Pending[id] = data!;
                 return;
             }
+            if (!card.cardData.IsEnemy) return;
 
             int ice = data?["ice"]?.GetValue<int>() ?? -1;
 
@@ -141,7 +142,7 @@ internal static class EnemyBuffs
                 foreach (var kv in dict)
                 {
                     var buff = kv.Value?.TryCast<CardBuff>();
-                    if (buff != null && buff.IsDebuff && buff.SkillSO != null && !wanted.Contains(buff.SkillSO.name))
+                    if (buff != null && (buff.IsDebuff || IsPower(buff)) && buff.SkillSO != null && !wanted.Contains(buff.SkillSO.name))
                         remove.Add(kv.Key);
                 }
                 foreach (var type in remove)
@@ -164,7 +165,7 @@ internal static class EnemyBuffs
                     var existing = dict[skill.SkillType]?.TryCast<CardBuff>();
                     if (existing == null || existing.Layer == layer)
                         continue;
-                    if (existing.IsDebuff)
+                    if (existing.IsDebuff || IsPower(existing))
                         existing.Layer = layer;
                     else if (existing.TryCast<Buff_Buffer>() != null)
                         existing.Layer = Math.Min(existing.Layer, layer);
@@ -191,4 +192,6 @@ internal static class EnemyBuffs
             EnemySync.ApplyingBuffs = false;
         }
     }
+
+    private static bool IsPower(CardBuff buff) => buff.TryCast<Buff_Power>() != null || buff.TryCast<Buff_TempPower>() != null;
 }

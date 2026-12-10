@@ -111,6 +111,7 @@ public class CoopConfig
 
 	[JsonIgnore]
 	public float testResync;
+	public bool autoSave = true;
 
 	[JsonIgnore]
 	public float testLoad;
@@ -247,6 +248,9 @@ public class CoopConfig
 			}
 			switch (text)
 			{
+			case "--coop-no-autosave":
+				cfg.autoSave = false;
+				continue;
 			case "--coop-ready":
 				cfg.autoReady = true;
 				continue;

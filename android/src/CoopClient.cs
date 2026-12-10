@@ -154,6 +154,7 @@ public sealed class CoopClient
             ["ver"] = string.IsNullOrWhiteSpace(_cfg.Ver) ? ProtocolVersion : _cfg.Ver,
             ["mobileWaves"] = _cfg.FollowHostWaves,
             ["checkpointIdentity"] = _cfg.PlayerId,
+            ["coopHeartbeat"] = true,
         };
         if (seat != null)
             hello["token"] = seat.Token;
@@ -193,6 +194,9 @@ public sealed class CoopClient
 
         switch (type)
         {
+            case "coopPing":
+                Send("coopPong", new JsonObject());
+                return;
             case "welcome":
                 {
                     var selfId = data?["selfId"]?.GetValue<string>() ?? "?";

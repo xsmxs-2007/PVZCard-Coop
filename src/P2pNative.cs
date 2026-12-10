@@ -47,9 +47,11 @@ internal static class P2pNative
 #if PVZCOOP_ANDROID
         if (!OperatingSystem.IsAndroid() && !OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.Arm64)
             throw new PlatformNotSupportedException("此 P2P 组件需要 Android ARM64");
-        string directory = Path.GetDirectoryName(typeof(P2pNative).Assembly.Location)!;
+        string directory = Path.GetDirectoryName(typeof(P2pNative).Assembly.Location) ?? AppContext.BaseDirectory;
         string library = Path.Combine(directory, "p2p", Dll);
-        if (!File.Exists(library)) throw new FileNotFoundException("找不到插件目录中的 p2p/libdatachannel.so");
+        using Stream source = File.Exists(library) ? File.OpenRead(library) :
+            typeof(P2pNative).Assembly.GetManifestResourceStream("PVZCard.Coop.Android.libdatachannel.so") ??
+            throw new FileNotFoundException("找不到 p2p/libdatachannel.so，请安装完整的 Android 联机包");
         if (!resolverInstalled)
         {
             NativeLibrary.SetDllImportResolver(typeof(P2pNative).Assembly,
@@ -60,7 +62,6 @@ internal static class P2pNative
         // The launcher still distributes them alongside the managed plugin.
         var cache = Path.Combine(AndroidCodeCache(), "pvzcoop-native");
         Directory.CreateDirectory(cache);
-        using var source = File.OpenRead(library);
         string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(source));
         string nativeCopy = Path.Combine(cache, $"datachannel-{digest}.so");
         if (!File.Exists(nativeCopy))
@@ -68,7 +69,8 @@ internal static class P2pNative
             string staging = Path.Combine(cache, $"{Guid.NewGuid():N}.tmp");
             try
             {
-                File.Copy(library, staging);
+                source.Position = 0;
+                using (var target = File.Create(staging)) source.CopyTo(target);
                 File.SetUnixFileMode(staging, UnixFileMode.UserRead);
                 File.Move(staging, nativeCopy, overwrite: true);
             }

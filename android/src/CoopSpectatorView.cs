@@ -1,3 +1,4 @@
+using Game.Cards;
 using TMPro;
 using UnityEngine;
 
@@ -6,8 +7,8 @@ namespace PVZCard.Coop.Android;
 internal static partial class CoopUi
 {
     private static GameObject? _watchRoot;
-    private static TextMeshProUGUI? _watchTitle, _watchSummary;
-    private static CoopSpectator.View? _presentedWatchView;
+    private static TextMeshProUGUI? _watchTitle, _watchSummary, _watchCard;
+    private static int _watchCardId;
 
     private static void BuildSpectator()
     {
@@ -24,6 +25,9 @@ internal static partial class CoopUi
         _watchTitle.overflowMode = TextOverflowModes.Ellipsis;
         _watchSummary = Txt("SpectatorSummary", bar, "", 21, 402, 4, 416, 48, Dim, TextAlignmentOptions.MidlineLeft);
         Btn("SpectatorClose", bar, "返回", 834, 5, 106, 46, CoopSpectator.Close, BtnAlt);
+        var cardInfo = Img("SpectatorCardInfo", bar, PanelBg, 0, 61, 956, 42);
+        _watchCard = Txt("CardVitals", cardInfo.transform, "", 19, 10, 0, 936, 42, Cream, TextAlignmentOptions.Center);
+        cardInfo.SetActive(false);
         _watchRoot.SetActive(false);
     }
 
@@ -38,7 +42,7 @@ internal static partial class CoopUi
         _watchRoot.SetActive(visible);
         if (!visible)
         {
-            _presentedWatchView = null;
+            _watchCardId = 0;
             return;
         }
 
@@ -49,9 +53,12 @@ internal static partial class CoopUi
             _watchSummary!.text = "正在接收队友战场";
             return;
         }
-        if (ReferenceEquals(view, _presentedWatchView))
-            return;
-        _presentedWatchView = view;
-        _watchSummary!.text = $"回合 {view.turn + 1}";
+        string phase = view.executing ? "僵尸回合" : view.ready ? "已准备" : "出牌中";
+        _watchSummary!.text = $"第 {view.turn + 1} 回合 · {phase} · 阳光 {view.sun}/{view.maxSun}";
+        if (Input.GetMouseButtonDown(0)) _watchCardId = CoopSpectatorPresentation.CardAt(Input.mousePosition);
+        var card = view.cards?.Find(card => card?.id == _watchCardId);
+        _watchCard!.transform.parent.gameObject.SetActive(card != null);
+        if (card != null)
+            _watchCard.text = $"{CoopInspection.SafeName(card.name ?? ((CardType)card.type).ToString())} · 生命 {card.hp}/{card.maxHp} · 护甲 {card.armor} · 攻击 {card.attack}";
     }
 }

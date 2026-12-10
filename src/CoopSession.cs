@@ -25,6 +25,7 @@ public partial class CoopSession
 	public class HelloMsg
 	{
 		public bool mobileWaves;
+		public bool coopHeartbeat;
 		public string name;
 
 		public string id;
@@ -50,6 +51,7 @@ public partial class CoopSession
 
 	private readonly Dictionary<string, string> reconnectTokens = new();
 	private string reconnectToken;
+	private float nextCoopHeartbeat;
 
 	public const int MaxPlayers = 8;
 
@@ -698,6 +700,7 @@ public partial class CoopSession
 					name = CoopConfig.Current.name,
 					ver = CoopVersion.Value,
 					checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+					coopHeartbeat = true,
 					pirateSummons = true
 				};
 				Link.Send(Env.Make("hello", payload));
@@ -742,6 +745,7 @@ public partial class CoopSession
 			name = CoopConfig.Current.name,
 			ver = CoopVersion.Value,
 			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			coopHeartbeat = true,
 			pirateSummons = true
 		}));
 		Status = "P2P 已连接，正在加入房间…";
@@ -1121,7 +1125,7 @@ public partial class CoopSession
 		_inbox.Enqueue(delegate
 		{
 			PlayerState playerState = Players.FirstOrDefault((PlayerState p) => p.id == peer.Id);
-			if (playerState != null)
+			if (playerState != null && !(Server?.Peers.Any(p => p != peer && p.Id == peer.Id && p.Alive) ?? false))
 			{
 				playerState.connected = false;
 				playerState.disconnectedAt = Time.realtimeSinceStartup;
@@ -1140,6 +1144,8 @@ public partial class CoopSession
 					else
 					{
 						CheckWipe();
+						CheckTurnQuorum(CurrentBattleId, LocalTurn);
+						MaybeAllWon();
 					}
 				}
 			}
@@ -1205,6 +1211,8 @@ public partial class CoopSession
 		}
 		if ((t == "hello") != string.IsNullOrEmpty(peer.Id))
 			return;
+		peer.LastCoopMessage = Time.realtimeSinceStartup;
+		if (t == "coopPong") return;
 		if (CoopSpectator.Handles(t))
 		{
 			CoopSpectator.Route(this, env, peer.Id);
@@ -1254,11 +1262,13 @@ public partial class CoopSession
 					break;
 				}
 				peer.MobileWaves = hello.mobileWaves;
+				peer.CoopHeartbeat = hello.coopHeartbeat;
 				if (hello != null && hello.rejoin && !string.IsNullOrEmpty(hello.id))
 				{
 					PlayerState playerState8 = Players.FirstOrDefault((PlayerState p) => p.id == hello.id);
-					if (playerState8 != null && !playerState8.connected && reconnectTokens.TryGetValue(hello.id, out var token) && token == hello.token)
+					if (playerState8 is { host: false } && reconnectTokens.TryGetValue(hello.id, out var token) && token == hello.token)
 					{
+						foreach (var oldLink in Server.Peers.Where(p => p != peer && p.Id == hello.id)) oldLink.Close();
 						playerState8.connected = true;
 						playerState8.disconnectedAt = 0f;
 						peer.Id = playerState8.id;
@@ -1705,6 +1715,11 @@ public partial class CoopSession
 		string t = env.t;
 		if (t == null)
 		{
+			return;
+		}
+		if (t == "coopPing")
+		{
+			SendToHost(Env.Make("coopPong", new { }));
 			return;
 		}
 		if (t == "resumeDenied")
@@ -2451,10 +2466,7 @@ public partial class CoopSession
 		if (IsHost)
 		{
 			Discovery.Tick(dt);
-			if (RunActive)
-			{
-				HostTick(dt);
-			}
+			HostTick(dt);
 			if (RunActive && CfgSyncSpeed)
 			{
 				_speedPoll += dt;
@@ -3437,27 +3449,20 @@ public partial class CoopSession
 
 	public void RequestResync()
 	{
+		if (!RunActive || !InBattle || LocalDead || LocalWon || Reconnecting) return;
+		CoopSpectator.Close();
 		if (IsHost)
 		{
-			Log.Info("resync: host ignores request");
+			if (Executing && Time.realtimeSinceStartup - _executingSince > TurnResolveLimit)
+				ForceUnstickBattle();
+			foreach (var peer in Server.Peers.Where(peer => !string.IsNullOrEmpty(peer.Id))) SendResyncTo(peer);
+			CheckTurnQuorum(CurrentBattleId, LocalTurn);
+			CoopUI.Notify("已向队友发送当前回合和战场状态");
 			return;
 		}
 		Log.Info("client request resync (was Executing=" + Executing + " turn=" + LocalTurn + ")");
-		try
-		{
-			CmdSequenceManager.GlobalSequence.Clear();
-		}
-		catch
-		{
-		}
-		try
-		{
+		if (Executing && Time.realtimeSinceStartup - _executingSince > TurnResolveLimit)
 			ForceUnstickBattle();
-		}
-		catch (Exception ex)
-		{
-			Log.Error("resync unstick: " + ex.Message);
-		}
 		SendToHost(Env.Make("resync", new
 		{
 			from = CoopConfig.Current.id
@@ -3465,7 +3470,7 @@ public partial class CoopSession
 		Log.Info("resync requested");
 		try
 		{
-			CoopUI.Notify("已强制结束结算，正在同步房主进度…", new Color(1f, 0.85f, 0.4f), 4f);
+			CoopUI.Notify("正在同步房主进度…", new Color(1f, 0.85f, 0.4f), 4f);
 		}
 		catch
 		{
@@ -3480,6 +3485,7 @@ public partial class CoopSession
 		{
 			battleId = CurrentBattleId,
 			turn = LocalTurn,
+			throughTurn = Executing || _pendingExecuteBattle == CurrentBattleId ? LocalTurn : LocalTurn - 1,
 			ready = list,
 			players = Players,
 			hp = list2,
@@ -3494,20 +3500,21 @@ public partial class CoopSession
 	{
 		int valueOrDefault = (d?["battleId"]?.ToObject<int>()).GetValueOrDefault();
 		int valueOrDefault2 = (d?["turn"]?.ToObject<int>()).GetValueOrDefault();
+		if (!RunActive || !InBattle || valueOrDefault != CurrentBattleId || valueOrDefault2 < LocalTurn) return;
+		if (d.Value<int?>("throughTurn") >= LocalTurn && _executedTurns.Add(CurrentBattleId + ":" + LocalTurn))
+			ExecuteTurn(CurrentBattleId);
 		List<string> list = d?["ready"]?.ToObject<List<string>>() ?? new List<string>();
 		List<HpEntry> list2 = d?["hp"]?.ToObject<List<HpEntry>>() ?? new List<HpEntry>();
 		Log.Info("resync apply: battle=" + valueOrDefault + " turn=" + valueOrDefault2 + " ready=" + list.Count + " hp=" + list2.Count);
 		CurrentBattleId = valueOrDefault;
 		LocalTurn = Math.Max(0, valueOrDefault2);
 		LastTurnSeen = GameBattleState.CurrentBattleTurnCount;
-		Executing = false;
-		_sawBattleState = false;
 		ReadyIds.Clear();
 		foreach (string item in list)
 		{
 			ReadyIds.Add(item);
 		}
-		LocalReady = ReadyIds.Contains(CoopConfig.Current.id);
+		LocalReady = !Executing && _pendingExecuteBattle < 0 && ReadyIds.Contains(CoopConfig.Current.id);
 		pendingTurnCancel = null;
 		ReadPlayers(d?["players"]);
 		foreach (HpEntry item2 in list2)
@@ -3516,7 +3523,7 @@ public partial class CoopSession
 			{
 				SharedEnemies.AcceptPirateState(item2.id, item2.pirate);
 				SharedEnemies.ApplyRemoteHp(item2.id, item2.hp, null, item2.def);
-				SharedEnemies.ApplyRemoteBuffs(item2.id, item2.buffs, item2.ice);
+				if (item2.buffs != null) SharedEnemies.ApplyRemoteBuffs(item2.id, item2.buffs, item2.ice);
 			}
 		}
 		BroadcastRoom(immediate: true);
@@ -3540,6 +3547,9 @@ public partial class CoopSession
 	{
 		if (RunActive && InBattle && (battleId == 0 || battleId == CurrentBattleId) && !LocalDead && !LocalWon && !Executing)
 		{
+			CoopSpectator.Close();
+			LocalReady = false;
+			pendingTurnCancel = null;
 			if (!GameReadyForTurn())
 			{
 				_pendingExecuteBattle = battleId;
@@ -4698,6 +4708,16 @@ public partial class CoopSession
 
 	public void HostTick(float dt)
 	{
+		float now = Time.realtimeSinceStartup;
+		if (Server != null && now >= nextCoopHeartbeat)
+		{
+			nextCoopHeartbeat = now + 4f;
+			foreach (var peer in Server.Peers.Where(peer => peer.CoopHeartbeat && !string.IsNullOrEmpty(peer.Id)))
+			{
+				if (now - peer.LastCoopMessage > 24f) peer.Close();
+				else peer.Send(Env.Make("coopPing", null));
+			}
+		}
 		if (RunActive)
 		{
 			CheckVotesIfReady();
@@ -5103,6 +5123,7 @@ public partial class CoopSession
 			token = reconnectToken,
 			rejoin = true,
 			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			coopHeartbeat = true,
 			pirateSummons = true
 		}));
 		Log.Info(UsingP2p ? "P2P reconnect hello sent" : "reconnect hello sent");

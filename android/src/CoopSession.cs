@@ -544,6 +544,9 @@ internal static class CoopSession
         if (throughTurn < LocalTurn || LocalDead || LocalWon)
             return;
         CoopUi.ReleaseOverlayInput();
+        CoopSpectator.Close();
+        _waitingExecute = false;
+        _turnCancelPending = false;
         if (_pendingExecuteBattleId == 0)
         {
             _executeDeferredSince = UnityEngine.Time.realtimeSinceStartup;
@@ -563,8 +566,8 @@ internal static class CoopSession
                 return;
 
             int hostTurn = turnNode.GetValue<int>();
-            QueueTurnExecution(hostTurn - 1);
-            if (hostTurn == LocalTurn && data["ready"] is JsonArray ready)
+            QueueTurnExecution(Math.Max(hostTurn - 1, data["throughTurn"]?.GetValue<int>() ?? -1));
+            if (_pendingExecuteBattleId == 0 && !Executing && hostTurn == LocalTurn && data["ready"] is JsonArray ready)
             {
                 TurnReadyPlayers.Clear();
                 _readyBattle = BattleId;
@@ -673,8 +676,15 @@ internal static class CoopSession
             return;
 
         _resyncRequestedForBattle = true;
-        Executing = false;
+        CoopSpectator.Close();
+        if (CoopRuntime.Host is { } host)
+        {
+            host.SyncBattleNow();
+            CoopUi.ShowNotice("已向队友发送当前回合和战场状态", 4f);
+            return;
+        }
         bool sent = CoopRuntime.Send("resync", new JsonObject { ["from"] = CoopPlugin.Settings.PlayerId });
+        if (reason == "manual") CoopUi.ShowNotice(sent ? "正在同步房主进度…" : "暂时无法联系房主", 4f);
         CoopPlugin.Logger.LogWarning($"[coop] resync requested ({reason}) turn={LocalTurn} sent={sent}");
         CoopDiag.Line("resync", $"request reason={reason} turn={LocalTurn} sent={sent}");
     }

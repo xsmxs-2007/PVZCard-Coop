@@ -4,6 +4,15 @@ using HarmonyLib;
 
 namespace PVZCard.Coop;
 
+[HarmonyPatch(typeof(CardData), "set_IsEnemy")]
+internal static class P_EnemyCharm
+{
+	private static void Prefix(CardData __instance, bool __0)
+	{
+		if (!__0) SharedEnemies.OnCharm(__instance);
+	}
+}
+
 [HarmonyPatch(typeof(CardData), "set_Health")]
 internal static class P_HealthSet
 {

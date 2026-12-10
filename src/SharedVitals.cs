@@ -27,6 +27,7 @@ public static partial class SharedEnemies
     private static readonly Dictionary<int, List<Hit>> Unconfirmed = new();
     private static readonly Dictionary<int, List<(Hit hit, string player)>> BeforeSpawn = new();
     private static readonly HashSet<int> LocalEscapes = new();
+    private static readonly Dictionary<int, (int Health, int Defence, int MaxHealth)> CharmedVitals = new();
     private static int nextSequence;
 
     private static void ResetVitals()
@@ -34,10 +35,18 @@ public static partial class SharedEnemies
         Unconfirmed.Clear();
         BeforeSpawn.Clear();
         LocalEscapes.Clear();
+        CharmedVitals.Clear();
         nextSequence = 0;
     }
 
     internal static void DiscardPredictions() => Unconfirmed.Clear();
+
+    internal static void OnCharm(CardData data)
+    {
+        if (!Active || !CoopSession.I.IsHost || !data.IsEnemy || !DataOf.TryGetValue(data, out var card) ||
+            !TryGetIdOf(card, out int id)) return;
+        CharmedVitals[id] = (data.Health, data.Defence, data.MaxHealth);
+    }
 
     private static void ReportChange(int id, CardData data, int health, int armour)
     {
@@ -61,7 +70,14 @@ public static partial class SharedEnemies
         var hit = message["hit"]?.ToObject<Hit>();
         int id = message.Value<int>("id");
         if (id <= 0 || hit == null || hit.sequence <= 0) return;
-        if (ById.TryGetValue(id, out var card))
+        if (CharmedVitals.TryGetValue(id, out var detached))
+        {
+            int hp = detached.Health, defence = detached.Defence;
+            hit.Apply(ref hp, ref defence, detached.MaxHealth);
+            CharmedVitals[id] = (hp, defence, detached.MaxHealth);
+            BroadcastVitals(id, hp, defence, player, hit.sequence);
+        }
+        else if (ById.TryGetValue(id, out var card) && card?.cardData is { IsEnemy: true })
             CommitHit(id, card, hit, player);
         else
         {
@@ -111,13 +127,16 @@ public static partial class SharedEnemies
         var snapshot = new List<CoopSession.HpEntry>();
         foreach (var pair in ById)
         {
-            var data = pair.Value.cardData;
+            var data = pair.Value?.cardData;
+            if (data is not { IsEnemy: true }) continue;
             snapshot.Add(new CoopSession.HpEntry {
                 id = pair.Key, hp = data.Health, def = data.Defence,
                 buffs = BuildBuffs(pair.Value), ice = BuildIceThreshold(pair.Value),
                 pirate = pair.Key == pirateShipId ? pirateState : null
             });
         }
+        foreach (var pair in CharmedVitals)
+            snapshot.Add(new CoopSession.HpEntry { id = pair.Key, hp = pair.Value.Health, def = pair.Value.Defence });
         return snapshot;
     }
 }

@@ -26,6 +26,8 @@ public class Peer
 	public bool IsHostPeer;
 
 	internal bool MobileWaves;
+	internal bool CoopHeartbeat;
+	internal float LastCoopMessage;
 
 	public bool Alive => _alive;
 

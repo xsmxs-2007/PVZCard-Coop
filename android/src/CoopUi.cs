@@ -68,6 +68,7 @@ internal static partial class CoopUi
             _built = true;
             try
             {
+                SetGameOrientation();
                 Build();
                 CoopDiscovery.Start();
             }
@@ -755,6 +756,27 @@ internal static partial class CoopUi
         }
         cfg.Save();
         _nextRefresh = 0f;
+    }
+
+    private static void SetGameOrientation()
+    {
+        if (!OperatingSystem.IsAndroid() && !OperatingSystem.IsLinux()) return;
+        AndroidJavaClass? unity = null, orientation = null;
+        AndroidJavaObject? activity = null;
+        try
+        {
+            unity = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+            activity = unity.GetStatic<AndroidJavaObject>("currentActivity");
+            orientation = new AndroidJavaClass("android.content.pm.ActivityInfo");
+            activity?.Call("setRequestedOrientation", orientation.GetStatic<int>("SCREEN_ORIENTATION_SENSOR_LANDSCAPE"));
+        }
+        catch (Exception e) { CoopPlugin.Logger.LogWarning($"[coop] landscape orientation: {e.Message}"); }
+        finally
+        {
+            activity?.Dispose();
+            orientation?.Dispose();
+            unity?.Dispose();
+        }
     }
 
     private static void OnConnect()

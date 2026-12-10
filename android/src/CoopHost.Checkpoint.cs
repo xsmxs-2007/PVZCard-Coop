@@ -20,6 +20,8 @@ internal sealed partial class CoopHost
     private readonly List<SavedSlot> _checkpoints = new();
     private (string Id, string Name)? _activeSlot;
     private bool _saveQueued;
+    private (string Slot, CoopCheckpoint.Point Point)? _lastAutoSave;
+    private float _autoSaveAt = -1f;
     private PendingSave? _saving;
 
     private string LegacyCheckpointPath => Path.Combine(SaveUtils.SaveRootPath,
@@ -106,9 +108,21 @@ internal sealed partial class CoopHost
                 CancelCheckpoint("等待队员确认超时，保留上次存档");
             return;
         }
-        if (!_saveQueued || !Running || !CoopSession.RunActive || _activeSlot is not { } slot ||
+        if (!Running || !CoopSession.RunActive || _activeSlot is not { } slot ||
             !Connected.All(IsOnMap) || CoopCheckpoint.CurrentPoint() is not { } point)
+        {
+            _autoSaveAt = -1f;
             return;
+        }
+
+        if (!_saveQueued)
+        {
+            if (!_config.AutoSave || _lastAutoSave == (slot.Id, point) || _members.Any(member => !member.Connected)) return;
+            if (_autoSaveAt < 0f) _autoSaveAt = now + 2f;
+            if (now < _autoSaveAt) return;
+        }
+        _lastAutoSave = (slot.Id, point);
+        _autoSaveAt = -1f;
 
         var team = Connected.ToArray();
         _saveQueued = false;

@@ -1,12 +1,13 @@
-PVZCard 联机 0.12.13（Android）
+PVZCard 联机 0.12.14（Android）
 
 适配游戏 0.4.3。Android 支持局域网开房和加入 Windows 房间。Windows 房主使用 2.6.4 或更新版本时，下一波原生预览会显示房主对应列的实际僵尸属性。
 
 安装
-1. Windows 端按 PVZCard.Coop.Windows-BepInEx-2.6.10.zip 内的说明更新插件。若曾装过旧 WaveHost，先用旧安装包的 uninstall.ps1 卸载。
+1. Windows 端按 PVZCard.Coop.Windows-BepInEx-2.6.11.zip 内的说明更新插件。若曾装过旧 WaveHost，先用旧安装包的 uninstall.ps1 卸载。
 2. 手机安装游戏原版 APK 和 NextBep 的 BepInEx Android Launcher。在 Launcher 创建 PVZCoop 整合包。启动器构建见 https://github.com/NextBep/BepInEx.Android.Launcher/actions/workflows/build.yml 。
 3. 将 PVZCard.Coop.Android.dll 和压缩包里的 p2p 文件夹一起放入 PVZCoop 整合包的 plugins/。在 Launcher 管理整合包时可查看其位置。不同启动器版本的内部存储根目录可为 BepInEx_Launcher 或 BepInEx_Android，整合包路径为 com.BurningToilet.PVZCard/modpacks/PVZCoop/plugins/。p2p/libdatachannel.so 用于 ARM64 P2P。
 4. 从 Launcher 的「整合包 → PVZCoop」启动游戏。配置在首次启动时生成。压缩包内的 JSON 是空白地址的初始配置，也可放在整合包的 config/ 下。已有配置可保留，Ver 留空或填 2.3.0。
+5. 使用配套的 .bal 文件时，在 Launcher 为 PVZCard 选择「导入整合包」。现有存档继续使用原整合包的玩家配置。
 
 联机
 1. Windows 主菜单打开「联机大厅」并创建房间。
@@ -33,6 +34,8 @@ P2P 配对
 5. 旧版手机房主的检查点会作为「旧联机存档」列出。跨平台组队需要跨进程保存和续玩时，请让手机开房，Windows 使用 2.6.10 或更新版本。
 
 本版范围和验证
+0.12.14 新增地图自动存档与战斗「立即同步」。观战时点场上的卡牌查看生命、护甲和攻击。IPv6 地址可按 [地址]:端口 粘贴，局域网自动发现使用 IPv4 广播。
+0.12.14 默认开启自动存档，可把配置 JSON 中的 AutoSave 设为 false。
 0.12.13 手机房主新增命名存档、历史浏览和局内排队保存。继续旧档后再次保存会更新原存档。
 0.12.12 手机开房的海盗战由房主同步普通补怪的类型和列位，Windows 2.6.8 使用同一批补怪生成预览和战场单位，支持等待消息和重连后补发。此项需要两端一起更新。
 0.12.11 增加 ARM64 P2P 邀请和应答、Android 战场的观战状态发送，并按收到的帧率平滑观战。与 Windows 2.6.7 配套时，手机房主的海盗船长预览属性会同步到 Windows。

@@ -44,6 +44,7 @@ internal static class CoopSpectator
 
     internal sealed class Card
     {
+        public string? name { get; init; }
         public int id { get; init; }
         public int layer { get; init; }
         public int type { get; init; }

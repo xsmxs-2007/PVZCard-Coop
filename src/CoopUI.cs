@@ -49,7 +49,8 @@ public static partial class CoopUI
 
     private static bool SettingsOpen => SingletonBasePanel<SettingPanel>.TryGetInstance(out var settings) && settings.IsVisible;
     private static bool NativeModalOpen => SettingsOpen ||
-        (SingletonBasePanel<UICardDisplayManager>.TryGetInstance(out var cards) && cards.IsVisible);
+        (SingletonBasePanel<UICardDisplayManager>.TryGetInstance(out var cards) && cards.IsVisible) ||
+        (SingletonBasePanel<DrawBroadPanel>.TryGetInstance(out var drawing) && drawing.IsVisible);
     public static bool BlocksInput => NativeModalOpen || CoopSpectator.Visible || LobbyOpen ||
         CoopSession.I.Reconnecting || CoopSession.I.RunOverVisible;
     internal static bool BlocksPointer
@@ -148,10 +149,19 @@ public static partial class CoopUI
                 GUI.enabled = interactive && !BlocksInput;
                 if ((inMap || battle) && session.CfgShowPanels)
                 {
-                    DrawTeam(session, interactive && !LobbyOpen && !session.Reconnecting && !session.RunOverVisible);
-                    if (battle) DrawBattleReport(session);
+                    CoopSkin.FrameOpacity = .3f;
+                    try
+                    {
+                        DrawTeam(session, interactive && !LobbyOpen && !session.Reconnecting && !session.RunOverVisible);
+                        if (battle && !CoopSpectator.Visible) DrawBattleReport(session);
+                    }
+                    finally { CoopSkin.FrameOpacity = 1f; }
                 }
-                if (battle) DrawTurnStatus(session);
+                if (battle)
+                {
+                    if (CoopSpectator.Visible) DrawSpectatorDetails(session);
+                    else DrawTurnStatus(session);
+                }
             }
             finally { GUI.enabled = interactive; }
             if (inMap && !BlocksInput) DrawVoteMarkers();

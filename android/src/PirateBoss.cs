@@ -187,7 +187,6 @@ internal static class PirateBoss
         if (_shipDeathStarted)
             return;
         _pendingShipDeath = ship;
-        ApplyShipDeath();
     }
 
     private static void ApplyShipDeath()
@@ -206,7 +205,7 @@ internal static class PirateBoss
             return;
         _shipDeathStarted = true;
         _pendingShipDeath = null;
-        driver.StartDriverCoroutine(driver.OnDeadCoroutine());
+        EnemySync.Kill(ship);
     }
 
     private static CS_PirateShip? FindSkill(Card ship)

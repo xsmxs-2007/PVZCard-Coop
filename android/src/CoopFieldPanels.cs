@@ -25,15 +25,19 @@ internal static partial class CoopUi
 
     private static bool NativeModalOpen => CoopInspection.IsOpen ||
         SingletonBasePanel<SettingPanel>.TryGetInstance(out var settings) && settings.IsVisible ||
-        SingletonBasePanel<UICardDisplayManager>.TryGetInstance(out var cards) && cards.IsVisible;
+        SingletonBasePanel<UICardDisplayManager>.TryGetInstance(out var cards) && cards.IsVisible ||
+        SingletonBasePanel<DrawBroadPanel>.TryGetInstance(out var drawing) && drawing.IsVisible;
 
     private static bool CanShowField => CoopSession.RunActive && _panel is { activeSelf: false } && !NativeModalOpen &&
         !LeaveConfirmOpen && !CoopSpectator.Visible &&
         SceneSwitcher.Instance is { IsSwitching: false, CurrentSceneType: SceneType.Battle or SceneType.OverWorld };
 
+    internal static bool MapAnnotationsVisible => CanShowField &&
+        SceneSwitcher.Instance is { IsSwitching: false, CurrentSceneType: SceneType.OverWorld };
+
     private static void BuildTeamPanel()
     {
-        var shell = Img("FieldTeam", _root!.transform, PanelBg, TeamHome.x, -TeamHome.y, TeamWidth, 58f);
+        var shell = Img("FieldTeam", _root!.transform, FieldBackground(PanelBg), TeamHome.x, -TeamHome.y, TeamWidth, 58f);
         _teamPanel = shell.GetComponent<RectTransform>();
         _teamGrip = Rect("TeamHeader", shell.transform, 10, 3, 209, 46);
         Heading("TeamTitle", _teamGrip, "联机队伍", 28, 7, 1, 198, 44);
@@ -152,10 +156,13 @@ internal static partial class CoopUi
         _turnStrip.anchorMin = _turnStrip.anchorMax = _turnStrip.pivot = new Vector2(.5f, 1);
         _turnStrip.anchoredPosition = new Vector2(0, -18);
         _turnText = Heading("TurnText", strip.transform, "", 22, 4, 0, 434, 44, TextAlignmentOptions.Center);
-        _turnCancel = Btn("UndoTurn", strip.transform, "撤回回合准备", 104, 51, 234, 38, CoopSession.CancelReady, BtnAlt)
+        _turnCancel = Btn("UndoTurn", strip.transform, "撤回回合准备", 0, 51, 234, 38, CoopSession.CancelReady, BtnAlt)
             .transform.parent.gameObject;
+        Btn("Resync", strip.transform, "立即同步", 244, 51, 198, 38, () => CoopSession.RequestResync("manual"), BtnAlt);
         strip.SetActive(false);
     }
+
+    private static Color FieldBackground(Color tint) => new(tint.r, tint.g, tint.b, .3f);
 
     private static void RefreshTurnStrip(List<CoopPlayer> players)
     {

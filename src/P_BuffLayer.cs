@@ -17,6 +17,8 @@ internal static class P_BuffLayer
 		try
 		{
 			SharedEnemies.MarkDirty(__instance?.card);
+			if (__instance is Buff_Power or Buff_TempPower)
+				SharedEnemies.ReportPowerReduction(__instance, __state);
 			if (__instance != null && __state > __instance.Layer && SharedEnemies.IsBufferBuff(__instance))
 			{
 				SharedEnemies.ReportBufferUsed(__instance.card, __instance.Layer);

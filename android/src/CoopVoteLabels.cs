@@ -21,7 +21,7 @@ internal static class CoopVoteLabels
     {
         try
         {
-            if (!CoopSession.RunActive || CoopSession.InBattle)
+            if (!CoopSession.RunActive || CoopSession.InBattle || !CoopUi.MapAnnotationsVisible)
             {
                 Clear();
                 return;
@@ -129,19 +129,18 @@ internal static class CoopVoteLabels
     private static GameObject? EnsureLabel(Game.Scene.OverWorld.MapNodeEntity ent, int key)
     {
         if (Labels.TryGetValue(key, out var existing) && existing != null)
-            return existing;
+        {
+            if (existing.transform.parent == ent.transform) return existing;
+            UnityEngine.Object.Destroy(existing);
+        }
 
         var src = ent.GetComponentInChildren<TMP_Text>(true);
         if (src == null)
             return null;
 
-        var clone = UnityEngine.Object.Instantiate(src.gameObject, ent.transform);
-        var go = clone?.TryCast<GameObject>();
-        if (go == null)
-            return null;
-
-        go.name = "CoopVoteLabel";
-        go.SetActive(true);
+        var go = new GameObject("CoopVoteLabel");
+        go.transform.SetParent(ent.transform, false);
+        var text = go.AddComponent<TextMeshPro>();
         go.transform.localPosition = Vector3.zero;
         go.transform.rotation = src.transform.rotation;
         go.transform.localScale = src.transform.localScale;
@@ -154,16 +153,15 @@ internal static class CoopVoteLabels
         if (mr != null)
             mr.sortingOrder = 100;
 
-        var text = go.GetComponent<TMP_Text>();
         if (text != null)
         {
-            if (CoopUi.FontAsset() is { } font)
-                text.font = font;
+            text.font = CoopUi.FontAsset() ?? src.font;
+            text.fontSize = src.fontSize * .8f;
+            text.fontSharedMaterial = src.fontSharedMaterial;
+            text.rectTransform.sizeDelta = src.rectTransform.sizeDelta;
             text.richText = true;
             text.alignment = TextAlignmentOptions.Center;
             text.enableWordWrapping = false;
-            if (text.fontSize > 0f)
-                text.fontSize *= 0.8f;
         }
 
         Labels[key] = go;

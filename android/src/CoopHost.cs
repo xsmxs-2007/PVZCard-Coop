@@ -22,6 +22,8 @@ internal sealed partial class CoopHost : IDisposable
         internal string Id = id, Name = name, Identity = identity, Token = token;
         internal CoopLanServer.Peer? Peer;
         internal bool Host, Ready, Busy, EventOpen, Entered, Dead, Won, MobileWaves, PirateSummons;
+        internal bool CoopHeartbeat;
+        internal float LastCoopMessage;
         internal int Scene = (int)SceneType.Start;
         internal int San, MaxSan, Money, Damage, HitSequence;
         internal int Layer = -1, Node = -1;
@@ -36,6 +38,7 @@ internal sealed partial class CoopHost : IDisposable
     private readonly HashSet<string> _readyForTurn = new();
     private readonly string _room;
     private float _beaconAt, _nextRoomHeartbeat, _nextTravelAt;
+    private float _nextCoopHeartbeat;
     private int _battle, _turn, _seed;
     private bool _disposed, _resultsReleased;
     private JsonObject? _travel;
@@ -81,6 +84,16 @@ internal sealed partial class CoopHost : IDisposable
         if (_disposed)
             return;
         float now = Time.realtimeSinceStartup;
+        if (now >= _nextCoopHeartbeat)
+        {
+            _nextCoopHeartbeat = now + 4f;
+            foreach (var member in Connected.Where(member => !member.Host && member.CoopHeartbeat).ToArray())
+            {
+                if (member.Peer is not { } peer) continue;
+                if (now - member.LastCoopMessage > 24f) peer.Dispose();
+                else Send(peer, "coopPing", null);
+            }
+        }
         if (now >= _nextRoomHeartbeat)
         {
             _nextRoomHeartbeat = now + 20;
@@ -204,15 +217,19 @@ internal sealed partial class CoopHost : IDisposable
         if (Read(hello, "rejoin", false))
         {
             string token = Read(hello, "token", "");
-            var previous = _members.Find(p => !p.Connected && p.Id == Read(hello, "id", "") && p.Token == token && token != "");
+            var previous = _members.Find(p => !p.Host && p.Id == Read(hello, "id", "") && p.Token == token && token != "");
             if (previous == null || Running && !Read(hello, "liveRejoin", true))
             {
                 Reject(peer, "resumeDenied", null);
                 return;
             }
+            var oldPeer = previous.Peer;
             previous.Peer = peer;
+            if (oldPeer != peer) oldPeer?.Dispose();
             previous.MobileWaves = Read(hello, "mobileWaves", false);
             previous.PirateSummons = Read(hello, "pirateSummons", false);
+            previous.CoopHeartbeat = Read(hello, "coopHeartbeat", false);
+            previous.LastCoopMessage = Time.realtimeSinceStartup;
             peer.Accepted();
             Send(peer, "welcome", Welcome(previous, true));
             if (Running)
@@ -253,6 +270,8 @@ internal sealed partial class CoopHost : IDisposable
             Peer = peer,
             MobileWaves = Read(hello, "mobileWaves", false),
             PirateSummons = Read(hello, "pirateSummons", false),
+            CoopHeartbeat = Read(hello, "coopHeartbeat", false),
+            LastCoopMessage = Time.realtimeSinceStartup,
         };
         peer.Accepted();
         _members.Add(member);
@@ -264,6 +283,7 @@ internal sealed partial class CoopHost : IDisposable
 
     private void Handle(Member member, string type, JsonObject data)
     {
+        member.LastCoopMessage = Time.realtimeSinceStartup;
         switch (type)
         {
             case "scene":
@@ -464,6 +484,16 @@ internal sealed partial class CoopHost : IDisposable
         return data;
     }
 
+    internal void SyncBattleNow()
+    {
+        if (!Running || _battle <= 0) return;
+        Broadcast("resyncData", Resync(), true);
+        foreach (var member in Connected.Where(member => !member.Host && member.MobileWaves))
+            if (member.Peer is { } peer) SendWaveSnapshot(peer);
+        CheckTurn();
+        CheckResults();
+    }
+
     private void CheckTurn()
     {
         if (!Running || _battle <= 0 || _resultsReleased)
@@ -563,8 +593,10 @@ internal sealed partial class CoopHost : IDisposable
                 .OrderByDescending(i => i.Name.StartsWith("wlan", StringComparison.Ordinal))
                 .SelectMany(i => i.GetIPProperties().UnicastAddresses)
                 .Select(i => i.Address)
-                .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
-            return ips.FirstOrDefault() is { } address ? $"{address}:{port}" : $"本机端口 {port}";
+                .Where(a => !IPAddress.IsLoopback(a) && !a.IsIPv6LinkLocal && !a.IsIPv6Multicast);
+            return ips.OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1).FirstOrDefault() is { } address
+                ? address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]:{port}" : $"{address}:{port}"
+                : $"本机端口 {port}";
         }
         catch { return $"本机端口 {port}"; }
     }

@@ -48,6 +48,7 @@ internal static partial class CoopSpectator
 
     internal sealed class CardPresentation
     {
+        public string name;
         public int id, layer, maxHp, hp, armor, attack, multiplier, sun;
         public CardType type;
         public CardFaction faction;
@@ -157,7 +158,7 @@ internal static partial class CoopSpectator
             var outline = Outline(view);
             state.cards.Add(new CardPresentation
             {
-                id = view.GetInstanceID(), layer = view.gameObject.layer, type = data.CardType, faction = data.Faction,
+                id = view.GetInstanceID(), layer = view.gameObject.layer, type = data.CardType, faction = data.Faction, name = data.CardName,
                 maxHp = data.MaxHealth, hp = data.Health, armor = data.Defence, attack = data.AttackDamage,
                 multiplier = data.AttackMultiplier, sun = data.SunCost,
                 outline = outline && outline.enabled && outline.gameObject.activeInHierarchy, pose = new Pose(view.transform)
@@ -165,6 +166,29 @@ internal static partial class CoopSpectator
             if (state.cards.Count == MaxCards) break;
         }
         return state;
+    }
+
+    internal static CardPresentation CardAt(Vector2 point)
+    {
+        var camera = Camera.main;
+        if (!camera || Current == null || !renderedCamera.Valid) return null;
+        BeforeCamera(camera);
+        try
+        {
+            float distance = Screen.height * .055f;
+            CardPresentation closest = null;
+            foreach (var card in Current.cards)
+            {
+                if (card == null || !card.pose.Valid) continue;
+                var screen = camera.WorldToScreenPoint(card.pose.Position);
+                float gap = Vector2.Distance(point, screen);
+                if (screen.z <= 0 || gap >= distance) continue;
+                closest = card;
+                distance = gap;
+            }
+            return closest;
+        }
+        finally { AfterCamera(camera); }
     }
 
     private static bool IsPresentation(CardView view) => presentationRoot && view.transform.IsChildOf(presentationRoot);

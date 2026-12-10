@@ -13,6 +13,8 @@ public partial class CoopSession
     private bool saveQueued;
     private string saveRequest;
     private int saveTravelSerial;
+    private int autoSaveTravel = -1;
+    private float autoSaveAt = -1f;
     private readonly HashSet<string> waitingSavePlayers = new();
     private readonly Dictionary<string, string> savedPlayerJson = new();
 
@@ -22,6 +24,8 @@ public partial class CoopSession
     {
         activeNamedSave = null;
         saveQueued = false;
+        autoSaveTravel = -1;
+        autoSaveAt = -1f;
         FinishSaveRequest();
     }
 
@@ -63,6 +67,18 @@ public partial class CoopSession
 
     private void TickNamedSave()
     {
+        bool mapReady = CanCaptureNamedSave();
+        if (!mapReady) autoSaveAt = -1f;
+        if (!saveQueued && CoopConfig.Current.autoSave && activeNamedSave != null && mapReady &&
+            autoSaveTravel != TravelSerial && Players.All(player => player.connected))
+        {
+            if (autoSaveAt < 0f) autoSaveAt = Time.realtimeSinceStartup + 2f;
+            if (Time.realtimeSinceStartup >= autoSaveAt)
+            {
+                autoSaveTravel = TravelSerial;
+                saveQueued = true;
+            }
+        }
         if (!saveQueued) return;
         if (!IsHost || !RunActive)
         {
@@ -70,7 +86,7 @@ public partial class CoopSession
             FinishSaveRequest();
             return;
         }
-        if (!CanCaptureNamedSave() || (saveRequest != null && saveTravelSerial != TravelSerial))
+        if (!mapReady || (saveRequest != null && saveTravelSerial != TravelSerial))
         {
             if (saveRequest != null) FinishSaveRequest();
             return;
@@ -91,7 +107,12 @@ public partial class CoopSession
         waitingSavePlayers.RemoveWhere(id => !Players.Any(player => player.id == id && player.connected));
         if (waitingSavePlayers.Count > 0 && Time.realtimeSinceStartup < _pendingSaveAt) return;
         saveQueued = false;
-        if (waitingSavePlayers.Count == 0) DoSave();
+        if (waitingSavePlayers.Count == 0)
+        {
+            DoSave();
+            autoSaveTravel = TravelSerial;
+            autoSaveAt = -1f;
+        }
         else CoopUI.Notify("队友的存档数据未收到，请重试", new Color(1f, .6f, .45f), 5f);
         FinishSaveRequest();
     }

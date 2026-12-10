@@ -15,6 +15,7 @@ internal sealed partial class CoopHost
     private sealed record BuffState(JsonArray Layers, int Ice);
     private readonly Dictionary<int, List<GuestHit>> _beforeSpawn = new();
     private readonly Dictionary<int, Vitals> _hostEscapes = new();
+    private readonly HashSet<int> _charmed = new();
     private readonly HashSet<int> _waveCards = new();
     private readonly HashSet<int> _sentWaves = new();
     private readonly Dictionary<int, BuffState> _lastBuffs = new();
@@ -39,6 +40,7 @@ internal sealed partial class CoopHost
     {
         _beforeSpawn.Clear();
         _hostEscapes.Clear();
+        _charmed.Clear();
         _waveCards.Clear();
         _sentWaves.Clear();
         _lastBuffs.Clear();
@@ -140,11 +142,17 @@ internal sealed partial class CoopHost
             Broadcast("escapedIds", EscapeSnapshot(), false);
     }
 
+    internal void PublishCharm(int id, CardData data)
+    {
+        _charmed.Add(id);
+        PublishEscape(id, data, notify: false);
+    }
+
     private JsonObject EscapeSnapshot()
     {
         var ids = new JsonArray();
         foreach (int id in _hostEscapes.Keys)
-            ids.Add(id);
+            if (!_charmed.Contains(id)) ids.Add(id);
         return new JsonObject { ["ids"] = ids };
     }
 
@@ -153,7 +161,7 @@ internal sealed partial class CoopHost
         var result = new JsonArray();
         foreach (var (id, card) in EnemySync.TrackedCards)
         {
-            if (card?.cardData is not { } data)
+            if (card?.cardData is not { IsEnemy: true } data)
                 continue;
             var buffs = ReadBuffs(card);
             result.Add(new JsonObject
@@ -304,7 +312,7 @@ internal sealed partial class CoopHost
 
         foreach (var (id, card) in EnemySync.TrackedCards)
         {
-            if (card?.cardData is not { Health: > 0 })
+            if (card?.cardData is not { IsEnemy: true, Health: > 0 })
                 continue;
             var state = ReadBuffs(card);
             if (_lastBuffs.TryGetValue(id, out var before) &&
@@ -338,7 +346,7 @@ internal sealed partial class CoopHost
     private static void ReceiveEnemyBuffs(JsonObject data)
     {
         if (!EnemySync.TryGetCard(Read(data, "id", 0), out var card) ||
-            card?.cardData is not { Health: > 0 } || card.SkillManager is not { } manager ||
+            card?.cardData is not { IsEnemy: true, Health: > 0 } || card.SkillManager is not { } manager ||
             manager.GetSkillDic() is not { } skills || data["buffs"] is not JsonArray { Count: <= 32 } entries)
             return;
         foreach (var entry in entries)
@@ -352,7 +360,9 @@ internal sealed partial class CoopHost
                 var buff = skills[skill.SkillType]?.TryCast<CardBuff>();
                 if (buff == null)
                     continue;
-                if (buff.TryCast<Buff_Buffer>() != null)
+                if ((buff.TryCast<Buff_Power>() != null || buff.TryCast<Buff_TempPower>() != null) && layers < 0)
+                    buff.Layer = (int)Math.Max(0, buff.Layer + (long)layers);
+                else if (buff.TryCast<Buff_Buffer>() != null)
                     buff.Layer = Math.Clamp(layers, 0, buff.Layer);
                 else if (layers > 0 && buff.IsDebuff && buff.IsAbleToAdd())
                     buff.Layer = (int)Math.Min(buff.Layer + (long)layers, buff.MaxLayer);

@@ -27,7 +27,7 @@ internal static partial class CoopUi
 
     private static void BuildBattleReport()
     {
-        var shell = Img("BattleReport", _root!.transform, PanelBg, 0, 0, ReportWidth, 56f);
+        var shell = Img("BattleReport", _root!.transform, FieldBackground(PanelBg), 0, 0, ReportWidth, 56f);
         _battleReport = shell.GetComponent<RectTransform>();
         _battleReport.anchorMin = _battleReport.anchorMax = _battleReport.pivot = Vector2.one;
         _battleReport.anchoredPosition = ReportHome;

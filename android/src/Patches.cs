@@ -468,6 +468,15 @@ internal static class RemoteHurtFloatTextsPatch
     private static bool Prefix(AttackData __0) => !EnemySync.ConsumeRemoteLethalHit(__0);
 }
 
+[HarmonyPatch(typeof(CardData), "set_IsEnemy")]
+internal static class CardCharmPatch
+{
+    private static void Prefix(CardData __instance, bool __0)
+    {
+        if (!__0) EnemySync.OnCharm(__instance);
+    }
+}
+
 /// <summary>PC P_HealthSet: report every enemy hp write, guarded against remote echo.</summary>
 [HarmonyPatch(typeof(CardData), "set_Health")]
 internal static class CardDataHealthSetPatch

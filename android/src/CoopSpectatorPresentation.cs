@@ -112,7 +112,7 @@ internal static class CoopSpectatorPresentation
             var outline = view.outlineSprite;
             cards.Add(new CoopSpectator.Card
             {
-                id = view.GetInstanceID(), layer = view.gameObject.layer, type = (int)data.CardType,
+                id = view.GetInstanceID(), layer = view.gameObject.layer, type = (int)data.CardType, name = data.CardName,
                 faction = (int)data.Faction, hp = data.Health, maxHp = data.MaxHealth, armor = data.Defence,
                 attack = data.AttackDamage, multiplier = data.AttackMultiplier, sun = data.SunCost,
                 outline = outline != null && outline.enabled && outline.gameObject.activeInHierarchy,
@@ -130,6 +130,28 @@ internal static class CoopSpectatorPresentation
             deck = player?.inventoryData?.Count ?? 0, sun = sun?.CurrentSunCount ?? 0, maxSun = sun?.MaxSunCount ?? 0,
             draw = deck?.drawPile?.CardsCount ?? 0, discard = deck?.discardPile?.CardsCount ?? 0, cards = cards,
         };
+    }
+
+    internal static int CardAt(Vector2 point)
+    {
+        var camera = Camera.main;
+        if (camera == null || _view == null) return 0;
+        BeforeCamera(camera);
+        try
+        {
+            float distance = Screen.height * .065f;
+            int closest = 0;
+            foreach (var (id, replica) in Cards)
+            {
+                var screen = camera.WorldToScreenPoint(replica.Driver.CardView.transform.position);
+                float gap = Vector2.Distance(point, screen);
+                if (screen.z <= 0 || gap >= distance) continue;
+                distance = gap;
+                closest = id;
+            }
+            return closest;
+        }
+        finally { AfterCamera(camera); }
     }
 
     private static CoopSpectator.Pose SamplePose(Transform transform)

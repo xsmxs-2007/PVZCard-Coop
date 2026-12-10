@@ -102,9 +102,29 @@ internal sealed class CoopLanServer : IDisposable
     {
         _receive = receive;
         _closed = closed;
-        _listener = new TcpListener(IPAddress.Any, port);
-        _listener.Start(12);
+        _listener = Listen(port);
         _ = Task.Run(Accept);
+    }
+
+    private static TcpListener Listen(int port)
+    {
+        if (Socket.OSSupportsIPv6)
+        {
+            var dual = new TcpListener(IPAddress.IPv6Any, port);
+            try
+            {
+                dual.Server.DualMode = true;
+                dual.Start(12);
+                return dual;
+            }
+            catch (Exception e) when (e is SocketException or NotSupportedException)
+            {
+                dual.Stop();
+            }
+        }
+        var listener = new TcpListener(IPAddress.Any, port);
+        listener.Start(12);
+        return listener;
     }
 
     private async Task Accept()

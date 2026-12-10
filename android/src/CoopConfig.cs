@@ -64,6 +64,7 @@ public sealed class CoopConfig
     /// stuck, so we only show a notice unless the player opts in.
     /// </summary>
     public bool ResumeAutoLoad { get; set; } = false;
+    public bool AutoSave { get; set; } = true;
 
     /// <summary>First time the co-op window is opened, show the help/intro panel (PC does the same).</summary>
     public bool IntroShown { get; set; } = false;

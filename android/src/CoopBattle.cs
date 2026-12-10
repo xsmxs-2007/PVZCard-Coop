@@ -111,7 +111,7 @@ internal static class CoopBattle
     {
         try
         {
-            if (_applyingBuff || EnemySync.ApplyingBuffs || buff == null || !EnemySync.Active || !IsBufferBuff(buff))
+            if (_applyingBuff || EnemySync.ApplyingBuffs || buff == null || !EnemySync.Active)
                 return;
 
             int layer = buff.Layer;
@@ -121,6 +121,18 @@ internal static class CoopBattle
             var card = buff.card;
             if (!EnemySync.TryGetId(card, out int id))
                 return;
+
+            if (buff.TryCast<Buff_Power>() != null || buff.TryCast<Buff_TempPower>() != null)
+            {
+                if (CoopRuntime.Host == null && CoopSession.SyncBuffs && card.cardData.IsEnemy && buff.SkillSO != null)
+                    CoopRuntime.Send("enemyBuffs", new JsonObject
+                    {
+                        ["battleId"] = CoopSession.BattleId, ["id"] = id,
+                        ["buffs"] = new JsonArray(new JsonObject { ["n"] = buff.SkillSO.name, ["l"] = layer - oldLayer }),
+                    });
+                return;
+            }
+            if (!IsBufferBuff(buff)) return;
 
             layer = Mathf.Max(0, layer);
             bool sent = CoopRuntime.Send("bufferUsed", new JsonObject { ["id"] = id, ["layer"] = layer });
