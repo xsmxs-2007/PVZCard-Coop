@@ -18,7 +18,6 @@ internal static partial class CoopUi
 {
     private static GameObject? _root;
     private static GameObject? _panel;
-    private static GameObject? _chip;
     private static GameObject? _banner;
     private static float _bannerUntil;
 
@@ -84,7 +83,6 @@ internal static partial class CoopUi
             CoopInspection.Tick();
             UpdateSpectator();
             UpdateShortcuts();
-            _chip?.SetActive(_panel is { activeSelf: false } && !NativeModalOpen && !LeaveConfirmOpen && !CoopSpectator.Visible);
             if (NativeModalOpen || LeaveConfirmOpen || CoopSpectator.Visible || _panel is { activeSelf: true })
             {
                 HideFieldPanels();
@@ -132,11 +130,6 @@ internal static partial class CoopUi
 
         BuildLobby();
 
-        _chip = Img("Chip", _root.transform, BtnAlt, 24f, 24f, 120f, 44f);
-        Heading("ChipLabel", _chip.transform, "联机", 22, 0f, 0f, 120f, 44f, TextAlignmentOptions.Center);
-        Clicks.Add((_chip.GetComponent<RectTransform>(), OpenLobby));
-        _chip.SetActive(false);
-
         BuildTeamPanel();
         BuildTurnStrip();
 
@@ -176,7 +169,7 @@ internal static partial class CoopUi
             "3. 加入后点「准备」，房主点「开始游戏」\n" +
             "4. 开局后地图、回合、敌人血量和异常状态会自动同步\n" +
             "\n" +
-            "· 两端游戏使用 0.4.3，PC 联机插件推荐 2.6.3\n" +
+            "· 局内可从「设置 → 联机大厅」回到房间\n" +
             "· 手机与 PC 需在同一局域网，发现房间走 UDP 47777 广播\n" +
             "· 连不上时检查 PC 防火墙是否放行 pvzcard.exe 的 47778",
             20, 22f, 66f, 756f, 300f, new Color(0.85f, 0.9f, 0.86f), TextAlignmentOptions.TopLeft);
@@ -247,7 +240,6 @@ internal static partial class CoopUi
         }
         _lobbyBackdrop?.SetActive(visible);
         _panel.SetActive(visible);
-        _chip?.SetActive(!visible);
         _nextRefresh = 0f;
     }
 
@@ -563,32 +555,11 @@ internal static partial class CoopUi
     private static void Refresh()
     {
         var players = CoopRoster.Snapshot();
-        PositionLobbyChip();
         RefreshLobby(players);
         RefreshTeamPanel(players);
         RefreshTurnStrip(players);
         RefreshVoteTally(players);
         RefreshBattleReport(players);
-    }
-
-    private static void PositionLobbyChip()
-    {
-        if (_chip == null)
-            return;
-        var rect = _chip.GetComponent<RectTransform>();
-        var scene = SceneSwitcher.Instance?.CurrentSceneType;
-        if (CoopSession.RunActive && scene == SceneType.OverWorld)
-        {
-            rect.anchorMin = rect.anchorMax = rect.pivot = Vector2.one;
-            rect.anchoredPosition = new Vector2(-22, -17);
-        }
-        else
-        {
-            float anchorX = CoopSession.RunActive && scene == SceneType.Battle ? .5f : 0f;
-            rect.anchorMin = rect.anchorMax = new Vector2(anchorX, 1f);
-            rect.pivot = new Vector2(0, 1f);
-            rect.anchoredPosition = new Vector2(anchorX > 0f ? 232 : 24, -18);
-        }
     }
 
     internal static void Toast(string message, float seconds = 3f)

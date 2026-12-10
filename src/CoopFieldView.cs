@@ -134,19 +134,14 @@ public static partial class CoopUI
         finally { GUI.matrix = previous; }
     }
 
-    private static void DrawSpectatorDetails(CoopSession session)
+    private static void DrawSpectatorStatus(CoopSession session)
     {
         if (Event.current.type != EventType.Repaint || CoopSpectator.Current is not { } view) return;
-        var strip = new Rect((Width - 488) / 2, 12, 488, 36);
+        var strip = new Rect((Width - 320) / 2, 12, 320, 36);
         string name = session.Players.Find(player => player.id == CoopSpectator.Target)?.name;
-        string phase = view.executing ? "僵尸回合" : view.ready ? "已准备" : "出牌中";
+        CapturePointer(strip);
         Frame(strip, Surface.Inset);
-        Label(strip, $"{Short(name, 12)} · 第 {view.turn + 1} 回合 · {phase} · 阳光 {view.sun}/{view.maxSun}", 17, Cream, TextAnchor.MiddleCenter);
-        if (CoopSpectator.CardAt(Input.mousePosition) is not { } card) return;
-        var info = new Rect(strip.x, strip.yMax + 4, strip.width, 34);
-        Frame(info, Surface.Inset);
-        Label(info, $"{Short(card.name ?? card.type.ToString(), 16)} · 生命 {card.hp}/{card.maxHp} · 护甲 {card.armor} · 攻击 {card.attack}",
-            16, Cream, TextAnchor.MiddleCenter);
+        Label(strip, $"观战 · {Short(name, 12)} · 第 {view.turn + 1} 回合", 17, Cream, TextAnchor.MiddleCenter);
     }
 
     private static void DrawTurnStatus(CoopSession session)

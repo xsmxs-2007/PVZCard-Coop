@@ -28,6 +28,7 @@ internal static class PirateBoss
     private static int _replacementColumn = -1;
     private static Card? _hostCaptain;
     private static Card? _pendingShipDeath;
+    private static (EnemyGenerator Generator, int Column)? _soloCaptain;
     private static readonly Queue<int> HostHits = new();
 
     private static bool Enabled =>
@@ -321,6 +322,47 @@ internal static class PirateBoss
         return true;
     }
 
+    internal static bool QueueSoloCaptain(EnemyGenerator generator, int col, CardType type)
+    {
+        if (type != CardType.PirateCaptain || CoopSession.RunActive ||
+            SceneSwitcher.Instance?.CurrentSceneType != SceneType.Battle ||
+            BaseMonoManager<GridManager>.Instance is not { } grid || grid == null || col < 0 || col >= grid.Width)
+            return false;
+
+        _soloCaptain = (generator, col);
+        return true;
+    }
+
+    internal static void ClearSoloCaptain() => _soloCaptain = null;
+
+    internal static bool HasPendingSoloCaptain(EnemyGenerator generator) =>
+        _soloCaptain is { } pending && pending.Generator == generator && !CoopSession.RunActive &&
+        SceneSwitcher.Instance?.CurrentSceneType == SceneType.Battle;
+
+    internal static void ApplySoloCaptain()
+    {
+        if (_soloCaptain is not { } pending)
+            return;
+        if (CoopSession.RunActive || SceneSwitcher.Instance?.CurrentSceneType != SceneType.Battle ||
+            pending.Generator == null || pending.Generator != BaseMonoManager<EnemyGenerator>.Instance)
+        {
+            ClearSoloCaptain();
+            return;
+        }
+        try
+        {
+            if (RebuildNextWave(pending.Generator, pending.Column) == null)
+                return;
+            ClearSoloCaptain();
+            pending.Generator.ShowNextIndicator(pending.Generator.nextList);
+        }
+        catch (Exception e)
+        {
+            ClearSoloCaptain();
+            CoopPlugin.Logger.LogWarning($"[coop] solo pirate captain replacement failed: {e.Message}");
+        }
+    }
+
     private static void InstallHostCaptain()
     {
         if (_hostCaptain != null && !_captainPlaced &&
@@ -328,17 +370,29 @@ internal static class PirateBoss
             _captainPlaced = true;
         if (_replacementColumn < 0 || _pendingShipDeath != null || !Enabled || !CoopSession.InBattle)
             return;
+
         var generator = BaseMonoManager<EnemyGenerator>.Instance;
-        var grid = BaseMonoManager<GridManager>.Instance;
-        var parent = generator?.indicatorUI?.rectParent;
-        if (generator == null || grid == null || parent == null || generator.displayingNext ||
-            _replacementColumn >= grid.Width)
+        if (generator == null || RebuildNextWave(generator, _replacementColumn) is not { } captain)
             return;
+        int column = _replacementColumn;
+        _replacementColumn = -1;
+        _hostCaptain = captain;
+        EnemySync.Tag(captain, _shipId * 10);
+        generator.ShowNextIndicator(generator.nextList);
+        CoopPlugin.Logger.LogInfo($"[coop] host captain prepared id={_shipId * 10} col={column}");
+    }
+
+    private static Card? RebuildNextWave(EnemyGenerator generator, int column)
+    {
+        var grid = BaseMonoManager<GridManager>.Instance;
+        var parent = generator.indicatorUI?.rectParent;
+        if (grid == null || parent == null || generator.displayingNext || column >= grid.Width)
+            return null;
 
         int expected = generator.nextList?.Count ?? 0;
         int visibleSlots = parent.childCount;
         if (visibleSlots != 0 && visibleSlots != grid.Width)
-            return;
+            return null;
         // Let GetNextList construct the native tuples. Reading or rewriting boxed tuples
         // with Card references through the Android interop can corrupt them.
         var readyCards = new Dictionary<int, Card>();
@@ -348,12 +402,12 @@ internal static class PirateBoss
                     readyCards.Add(col, card);
         // A native list can contain empty entries that have no preview card.
         if (readyCards.Count > expected)
-            return;
+            return null;
         var captain = CardFactory.CreateCard(CardType.PirateCaptain, CardFactory.GetEncounterFaction(CardType.PirateCaptain));
         if (captain == null)
-            return;
-        int colForCaptain = _replacementColumn;
-        readyCards[colForCaptain] = captain;
+            return null;
+        readyCards.TryGetValue(column, out var replaced);
+        readyCards[column] = captain;
         var temporary = new Il2CppSystem.Collections.Generic.Dictionary<int, Il2CppSystem.Collections.Generic.LinkedList<Card>>();
         foreach (var (col, card) in readyCards)
         {
@@ -371,11 +425,18 @@ internal static class PirateBoss
         {
             generator.cardBuffer = futureWaves;
         }
-        _replacementColumn = -1;
-        _hostCaptain = captain;
-        EnemySync.Tag(captain, _shipId * 10);
-        generator.ShowNextIndicator(generator.nextList);
-        CoopPlugin.Logger.LogInfo($"[coop] host captain prepared id={_shipId * 10} col={colForCaptain}");
+        replaced?.SkillManager?.RemoveAllSkills();
+        return captain;
+    }
+}
+
+[HarmonyPatch(typeof(EnemyGenerator), nameof(EnemyGenerator.HasUpcomingEnemyCard))]
+internal static class PirateCaptainUpcomingPatch
+{
+    private static void Postfix(EnemyGenerator __instance, ref bool __result)
+    {
+        // The game checks for victory in the same death event that queues the captain.
+        __result |= PirateBoss.HasPendingSoloCaptain(__instance);
     }
 }
 

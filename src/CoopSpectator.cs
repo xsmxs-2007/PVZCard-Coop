@@ -13,8 +13,8 @@ internal static partial class CoopSpectator
     private const float FollowInterval = 1f;
     private const float Timeout = 4f;
     private const int MaxCards = 160;
-    private static readonly Dictionary<string, (int Battle, int Stream, float Expiration)> followers = new();
-    private static int stream, battle, sequence;
+    private static readonly Dictionary<string, SpectatorCardInspection.Follower> followers = new();
+    private static int stream, battle, sequence, lastFollowCard;
     private static float nextFollow, nextState, receivedAt;
 
     internal static string Target { get; private set; }
@@ -78,9 +78,6 @@ internal static partial class CoopSpectator
             CoopUI.Notify("暂未收到队友战场状态，请确认双方已更新");
             return;
         }
-        if (now < nextFollow) return;
-        nextFollow = now + FollowInterval;
-        Send(session, Env.Make("watchFollow", new { to = Target, battle, stream }));
     }
 
     internal static void LateTick()
@@ -91,7 +88,7 @@ internal static partial class CoopSpectator
             !session.LocalBusy && !session.LocalDead && !session.LocalWon)
         {
             nextState = Mathf.Max(nextState + StateInterval, now);
-            foreach (var id in followers.Where(follower => follower.Value.Expiration <= now ||
+            foreach (var id in followers.Where(follower => follower.Value.Expires <= now ||
                 follower.Value.Battle != session.CurrentBattleId).Select(follower => follower.Key).ToArray())
                 followers.Remove(id);
             if (followers.Count > 0)
@@ -102,11 +99,19 @@ internal static partial class CoopSpectator
                     int frame = ++sequence;
                     foreach (var person in followers)
                         Send(session, Env.Make("watchState", new { to = person.Key, battle = session.CurrentBattleId,
-                            stream = person.Value.Stream, sequence = frame, state }));
+                            stream = person.Value.Stream, sequence = frame, state,
+                            description = DescribeCard(person.Value.DescriptionDue(now)) }));
                 }
             }
         }
-        if (Visible && Current != null) UpdatePresentation(now);
+        if (!Visible) return;
+        if (Current != null) UpdatePresentation(now);
+        if (now >= nextFollow || lastFollowCard != inspection.CardId && now >= nextFollow - FollowInterval + .1f)
+        {
+            nextFollow = now + FollowInterval;
+            lastFollowCard = inspection.CardId;
+            Send(session, Env.Make("watchFollow", new { to = Target, battle, stream, inspect = inspection.CardId }));
+        }
     }
 
     private static void Send(CoopSession session, Envelope message)
@@ -145,7 +150,11 @@ internal static partial class CoopSpectator
         if (message.t == "watchFollow")
         {
             if (!session.LocalBusy && CoopSession.BattleReady && !session.LocalDead && !session.LocalWon)
-                followers[sender] = (session.CurrentBattleId, requestedStream, Time.unscaledTime + Timeout);
+            {
+                if (!followers.TryGetValue(sender, out var follower) || follower.Stream != requestedStream || follower.Battle != session.CurrentBattleId)
+                    followers[sender] = follower = new SpectatorCardInspection.Follower(session.CurrentBattleId, requestedStream);
+                follower.Refresh(Time.unscaledTime + Timeout, payload.Value<int?>("inspect") ?? 0);
+            }
         }
         else if (message.t == "watchStop")
         {
@@ -161,6 +170,8 @@ internal static partial class CoopSpectator
             ReceivedSequence = received;
             receivedAt = Time.unscaledTime;
             Current = state;
+            if (payload["description"] is Newtonsoft.Json.Linq.JObject description)
+                inspection.Receive(description.ToObject<SpectatorCardInspection.Details>());
         }
     }
 }

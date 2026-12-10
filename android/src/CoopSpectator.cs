@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using PVZCard.Coop;
 using UnityEngine;
 
 namespace PVZCard.Coop.Android;
@@ -11,10 +12,10 @@ internal static class CoopSpectator
     private const string InputHandle = "CoopSpectator";
     private const float Timeout = 4f;
     private const float PublishInterval = .1f;
-    private static readonly Dictionary<string, (int Battle, int Stream, float Until)> Followers = new();
+    private static readonly Dictionary<string, SpectatorCardInspection.Follower> Followers = new();
     private static readonly List<string> Expired = new();
     private static string? _target;
-    private static int _battle, _stream, _sequence, _published;
+    private static int _battle, _stream, _sequence, _published, _lastFollowCard;
     private static float _nextFollow, _receivedAt, _nextPublish;
     internal static float BlendDuration { get; private set; } = .05f;
 
@@ -140,9 +141,11 @@ internal static class CoopSpectator
             CoopUi.ShowNotice("暂未收到队友战场状态", 4f);
             return;
         }
-        if (now >= _nextFollow)
+        int card = CoopSpectatorPresentation.InspectedCard;
+        if (now >= _nextFollow || card != _lastFollowCard && now >= _nextFollow - .9f)
         {
             _nextFollow = now + 1f;
+            _lastFollowCard = card;
             Send("watchFollow");
         }
     }
@@ -168,7 +171,7 @@ internal static class CoopSpectator
     {
         Expired.Clear();
         foreach (var (id, follower) in Followers)
-            if (follower.Until <= now || follower.Battle != CoopSession.BattleId ||
+            if (follower.Expires <= now || follower.Battle != CoopSession.BattleId ||
                 !CoopRoster.CanWatchBattlePlayer(id, follower.Battle, asViewer: true))
                 Expired.Add(id);
         foreach (var id in Expired)
@@ -182,6 +185,7 @@ internal static class CoopSpectator
             {
                 ["to"] = id, ["battle"] = follower.Battle, ["stream"] = follower.Stream,
                 ["sequence"] = sequence, ["state"] = JsonSerializer.SerializeToNode(state),
+                ["description"] = JsonSerializer.SerializeToNode(CoopSpectatorPresentation.DescribeCard(follower.DescriptionDue(now))),
             });
     }
 
@@ -200,7 +204,11 @@ internal static class CoopSpectator
         }
         else if (CoopRoster.CanWatchBattlePlayer(from, CoopSession.BattleId, asViewer: true) &&
                  !CoopSession.LocalDead && !CoopSession.LocalWon)
-            Followers[from] = (CoopSession.BattleId, stream, Time.unscaledTime + Timeout);
+        {
+            if (!Followers.TryGetValue(from, out var follower) || follower.Stream != stream || follower.Battle != CoopSession.BattleId)
+                Followers[from] = follower = new SpectatorCardInspection.Follower(CoopSession.BattleId, stream);
+            follower.Refresh(Time.unscaledTime + Timeout, data["inspect"] is JsonValue inspector && inspector.TryGetValue<int>(out int card) ? card : 0);
+        }
     }
 
     private static void Send(string type) => CoopRuntime.Send(type, new JsonObject
@@ -208,6 +216,7 @@ internal static class CoopSpectator
         ["to"] = _target,
         ["battle"] = _battle,
         ["stream"] = _stream,
+        ["inspect"] = CoopSpectatorPresentation.InspectedCard,
     });
 
     internal static void OnState(JsonNode? data)
@@ -233,6 +242,8 @@ internal static class CoopSpectator
             _sequence = sequence;
             _receivedAt = now;
             Latest = view;
+            if (payload["description"] is JsonObject description)
+                CoopSpectatorPresentation.ReceiveDescription(description.Deserialize<SpectatorCardInspection.Details>());
         }
         catch (JsonException)
         {

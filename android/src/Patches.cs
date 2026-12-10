@@ -143,12 +143,13 @@ internal static class CardBuffLayerPatch
 internal static class EnemyGeneratorReplaceNextWavePatch
 {
     [HarmonyPrefix]
-    private static bool Prefix(int col, CardType type, ref bool __result)
+    private static bool Prefix(EnemyGenerator __instance, int col, CardType type, ref bool __result)
     {
-        if (!WaveSpawn.SuppressLocalWaves && !PirateBoss.QueueHostCaptain(col, type))
+        if (!WaveSpawn.SuppressLocalWaves && !PirateBoss.QueueHostCaptain(col, type) &&
+            !PirateBoss.QueueSoloCaptain(__instance, col, type))
             return true;
 
-        // The guest's native next-wave list is unused while it follows the host.
+        // Guests follow the host. Local captain replacements wait for native wave placement to finish.
         __result = true;
         return false;
     }
@@ -241,6 +242,7 @@ internal static class BattleManagerUpdatePatch
     private static void Postfix()
     {
         MainThreadPump.Drain();
+        PirateBoss.ApplySoloCaptain();
         // CoopTicker is the primary tick source; this is the fallback for menus/battles
         // where the injected MonoBehaviour failed to register.
         if (!CoopSession.TickerActive)
@@ -254,7 +256,11 @@ internal static class BattleManagerUpdatePatch
 internal static class SceneBattleInitPatch
 {
     [HarmonyPostfix]
-    private static void Postfix() => CoopSession.OnBattleSceneInit();
+    private static void Postfix()
+    {
+        PirateBoss.ClearSoloCaptain();
+        CoopSession.OnBattleSceneInit();
+    }
 }
 
 /// <summary>

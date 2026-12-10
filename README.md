@@ -23,7 +23,9 @@ P2P 使用 WebRTC 和 STUN 寻找直连路径。部分 NAT 和网络策略可能
 
 安装游戏和 NextBep 的 BepInEx Android Launcher，然后在 Launcher 选中 PVZCard 并导入 `.bal` 整合包。手动安装时，将 Android ZIP 内的插件 DLL 和 `p2p` 目录放入现有整合包的 `plugins`。支持 Android 9+ 的 ARM64 设备。 [手机安装说明](android/安装说明.txt) · [NextBep 启动器](https://github.com/NextBep/BepInEx.Android.Launcher/blob/main/README.zh-CN.md)
 
-Windows 和 Android 都可以开房。跨平台队伍需要保存并在重启后续玩时，由 Android **0.12.14** 开房，Windows 使用 **2.6.11**。房主在「新游戏」下填写存档名。在线队友都回到同一地图节点后，各设备分别保存进度。房主也可在局内设置中点「保存游戏」。重开时使用各自原来的插件配置加入并准备，由手机房主在「继续」页选择存档。
+Windows 和 Android 都可以开房。跨平台队伍需要保存并在重启后续玩时，由 Android **0.12.16** 开房，Windows 使用 **2.6.12**。房主在「新游戏」下填写存档名。在线队友都回到同一地图节点后，各设备分别保存进度。房主也可在局内设置中点「保存游戏」。手机可从局内「设置」打开「联机大厅」。重开时使用各自原来的插件配置加入并准备，由手机房主在「继续」页选择存档。
+
+观战时，Windows 将鼠标移到队友场上的卡牌，Android 点按卡牌，即可打开游戏本体的卡牌说明。观战双方使用上述版本或更新版本时可查看队友卡牌的实际技能说明。
 
 ## 从源码构建
 

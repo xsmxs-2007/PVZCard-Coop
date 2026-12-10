@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>PVZCard.Coop.Android</AssemblyName>
     <RootNamespace>PVZCard.Coop.Android</RootNamespace>
-    <Version>0.12.14</Version>
+    <Version>0.12.16</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -21,6 +21,7 @@
     <Compile Include="..\src\P2pNative.cs" Link="Transport\P2pNative.cs" />
     <Compile Include="..\src\P2pConnection.cs" Link="Transport\P2pConnection.cs" />
     <Compile Include="..\src\P2pDataStream.cs" Link="Transport\P2pDataStream.cs" />
+    <Compile Include="..\src\SpectatorCardInspection.cs" Link="SpectatorCardInspection.cs" />
     <EmbeddedResource Include="$(AndroidNativeLibrary)" LogicalName="PVZCard.Coop.Android.libdatachannel.so"
         Condition="'$(AndroidNativeLibrary)' != ''" />
   </ItemGroup>

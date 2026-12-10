@@ -4,6 +4,7 @@ using Game;
 using Game.Cards;
 using Game.Scene.Battle;
 using Game.UI;
+using PVZCard.Coop;
 using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -25,6 +26,8 @@ internal static class CoopSpectatorPresentation
     }
 
     private static readonly Dictionary<int, Replica> Cards = new();
+    private static readonly Dictionary<int, CardView> SampledCards = new();
+    private static readonly SpectatorCardInspection Inspection = new();
     private static readonly HashSet<int> ActiveIds = new();
     private static readonly List<int> RemovedIds = new();
     private static readonly Dictionary<Renderer, bool> Hidden = new();
@@ -40,6 +43,7 @@ internal static class CoopSpectatorPresentation
     private static bool _installed;
 
     internal static bool CreatingCard { get; private set; }
+    internal static int InspectedCard => Inspection.CardId;
 
     internal static void Update(CoopSpectator.View view, float now)
     {
@@ -87,6 +91,15 @@ internal static class CoopSpectatorPresentation
                 transform.localScale = new Vector3(scale.x / parentScale.x, scale.y / parentScale.y, scale.z / parentScale.z);
             }
             PresentHud(view);
+            if (Inspection.CardId != 0 && Camera.main is { } camera && camera != null)
+            {
+                try
+                {
+                    BeforeCamera(camera);
+                    Inspection.Render(camera);
+                }
+                finally { AfterCamera(camera); }
+            }
         }
         catch (Exception e)
         {
@@ -105,14 +118,18 @@ internal static class CoopSpectatorPresentation
         var sun = BaseMonoManager<SunManager>.Instance;
         var deck = BaseMonoManager<DeckManager>.Instance;
         var cards = new List<CoopSpectator.Card?>();
+        SampledCards.Clear();
         foreach (var view in Object.FindObjectsByType<CardView>(FindObjectsSortMode.None))
         {
-            if (_root != null && view.transform.IsChildOf(_root) || view.targetCard?.cardData is not { } data)
+            if (_root != null && view.transform.IsChildOf(_root) || view.GetComponentInParent<DescriptionWindowForCard>() != null ||
+                view.targetCard?.cardData is not { } data)
                 continue;
             var outline = view.outlineSprite;
+            int id = view.GetInstanceID();
+            SampledCards[id] = view;
             cards.Add(new CoopSpectator.Card
             {
-                id = view.GetInstanceID(), layer = view.gameObject.layer, type = (int)data.CardType, name = data.CardName,
+                id = id, layer = view.gameObject.layer, type = (int)data.CardType, name = data.CardName,
                 faction = (int)data.Faction, hp = data.Health, maxHp = data.MaxHealth, armor = data.Defence,
                 attack = data.AttackDamage, multiplier = data.AttackMultiplier, sun = data.SunCost,
                 outline = outline != null && outline.enabled && outline.gameObject.activeInHierarchy,
@@ -132,24 +149,31 @@ internal static class CoopSpectatorPresentation
         };
     }
 
-    internal static int CardAt(Vector2 point)
+    internal static SpectatorCardInspection.Details? DescribeCard(int id) =>
+        id != 0 && SampledCards.TryGetValue(id, out var view) && view != null
+            ? SpectatorCardInspection.Capture(id, view.GetComponentInParent<CardDriver>()) : null;
+
+    internal static void ReceiveDescription(SpectatorCardInspection.Details? description) => Inspection.Receive(description);
+
+    internal static void SelectAt(Vector2 point)
     {
         var camera = Camera.main;
-        if (camera == null || _view == null) return 0;
-        BeforeCamera(camera);
+        if (camera == null || _view == null) return;
         try
         {
-            float distance = Screen.height * .065f;
-            int closest = 0;
+            BeforeCamera(camera);
+            var ray = camera.ScreenPointToRay(point);
+            float distance = float.PositiveInfinity;
+            int card = 0;
+            CardDriver? closest = null;
             foreach (var (id, replica) in Cards)
             {
-                var screen = camera.WorldToScreenPoint(replica.Driver.CardView.transform.position);
-                float gap = Vector2.Distance(point, screen);
-                if (screen.z <= 0 || gap >= distance) continue;
-                distance = gap;
-                closest = id;
+                if (!SpectatorCardInspection.Hits(replica.Driver.CardView, ray, out float depth) || depth >= distance) continue;
+                distance = depth;
+                card = id;
+                closest = replica.Driver;
             }
-            return closest;
+            Inspection.Select(card, closest);
         }
         finally { AfterCamera(camera); }
     }
@@ -206,6 +230,7 @@ internal static class CoopSpectatorPresentation
             if (Cards.TryGetValue(state.id, out var replica) &&
                 (replica.State.type != state.type || replica.State.faction != state.faction || replica.State.layer != state.layer))
             {
+                if (Inspection.CardId == state.id) Inspection.Select(0, null);
                 Destroy(replica);
                 Cards.Remove(state.id);
                 replica = null;
@@ -257,6 +282,7 @@ internal static class CoopSpectatorPresentation
         {
             if (ActiveIds.Contains(pair.Key))
                 continue;
+            if (Inspection.CardId == pair.Key) Inspection.Select(0, null);
             Destroy(pair.Value);
             RemovedIds.Add(pair.Key);
         }
@@ -328,6 +354,7 @@ internal static class CoopSpectatorPresentation
 
     internal static void Clear()
     {
+        Inspection.Clear();
         _view = null;
         if (_modifiedCamera != null)
             AfterCamera(_modifiedCamera);

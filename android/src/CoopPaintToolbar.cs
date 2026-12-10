@@ -65,11 +65,9 @@ internal static partial class CoopUi
         const float gap = PaintButtonGap;
         var root = _root!.GetComponent<RectTransform>();
         float canvasWidth = root.rect.width;
-        var chip = _chip!.GetComponent<RectTransform>();
-        float rowRight = canvasWidth + chip.anchoredPosition.x - chip.rect.width - gap;
-        float nextRow = chip.anchoredPosition.y - chip.rect.height - gap;
         var position = new Vector2(600f, -12f);
         var size = new Vector2(168f, 76f);
+        float nextRow = position.y - size.y - gap;
         Sprite? sprite = null;
         if (_mapNativeSettings != null && _mapNativeSettings.gameObject.activeInHierarchy)
         {
@@ -99,7 +97,7 @@ internal static partial class CoopUi
             columns = 2;
             width = size.x * columns + gap * (columns - 1);
         }
-        if (position.x + width > rowRight)
+        if (position.x + width > canvasWidth - gap)
             position = new Vector2(canvasWidth - width - gap, nextRow);
 
         var toolbar = _paintToolbar!;

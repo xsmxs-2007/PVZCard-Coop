@@ -55,9 +55,14 @@ public static partial class CoopUI
         CoopSession.I.Reconnecting || CoopSession.I.RunOverVisible;
     internal static bool BlocksPointer
     {
+        get => BlocksInput || PointerOverPanels;
+    }
+
+    internal static bool PointerOverPanels
+    {
         get
         {
-            if (BlocksInput || capturedPanel != null) return true;
+            if (capturedPanel != null) return true;
             var point = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y) / scale;
             foreach (var rect in HitAreas)
                 if (rect.Contains(point)) return true;
@@ -159,7 +164,7 @@ public static partial class CoopUI
                 }
                 if (battle)
                 {
-                    if (CoopSpectator.Visible) DrawSpectatorDetails(session);
+                    if (CoopSpectator.Visible) DrawSpectatorStatus(session);
                     else DrawTurnStatus(session);
                 }
             }
