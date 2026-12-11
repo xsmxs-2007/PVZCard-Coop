@@ -99,6 +99,7 @@ public class ClientLink
 	}
 
 	internal void Attach(Stream stream) => Attach(new Peer(stream));
+	internal void CompleteHandshake() => _peer?.CompleteHandshake();
 
 	private void Attach(Peer peer)
 	{

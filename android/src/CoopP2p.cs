@@ -77,7 +77,7 @@ internal static class CoopP2p
         {
             var connection = Hosted[index];
             connection.IdleSince = connection.HasOpenStream ? 0 : connection.IdleSince > 0 ? connection.IdleSince : now;
-            if (host == null || connection.Failed || connection.IdleSince > 0 && now - connection.IdleSince > 35f)
+            if (host == null || connection.Failed || connection.IdleSince > 0 && now - connection.IdleSince > P2pConnection.HostedReconnectGrace)
             {
                 connection.Dispose();
                 Hosted.RemoveAt(index);
@@ -144,10 +144,11 @@ internal static class CoopP2p
 
     internal static void RetryChannel()
     {
-        _retryAt = Time.realtimeSinceStartup + 4f;
+        float now = Time.realtimeSinceStartup;
+        _retryAt = now + 4f;
         if (_pending != null || _client == null)
             return;
-        try { _client.OpenReconnectChannel(); }
+        try { _client.OpenReconnectChannel(now); }
         catch (Exception e) { Status = e.Message; }
     }
 

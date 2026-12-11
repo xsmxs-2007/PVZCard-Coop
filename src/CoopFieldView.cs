@@ -42,7 +42,7 @@ public static partial class CoopUI
     {
         if (!player.connected) return "离线";
         if (player.dead) return "阵亡";
-        if (player.won && session.InBattle) return "已过关";
+        if (session.InBattle && player.won && player.battleId == session.CurrentBattleId) return "等待结算";
         if (session.InBattle && (session.ReadyIds.Contains(player.id) ||
             (player == session.LocalPlayer && session.LocalReady))) return "已结束";
         if (!session.InBattle && player.voteNode >= 0) return "已投票";
@@ -155,7 +155,7 @@ public static partial class CoopUI
                 ready++;
         }
         string status = session.LocalDead ? "已阵亡 · 等待队友过关后复活"
-            : session.LocalWon ? "已过关 · 等待队友结算"
+            : session.LocalWon ? "等待全队结算"
             : session.Executing ? "僵尸回合"
             : session.CfgSyncTurn ? $"第 {session.LocalTurn + 1} 回合  ·  已结束 {ready}/{active}"
             : $"第 {session.LocalTurn + 1} 回合";

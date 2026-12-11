@@ -35,6 +35,7 @@ internal static class CoopRoster
     internal static string SelfId = "";
     internal static string Room = "";
     internal static string HostVer = "";
+    private static int? HostWavesFinishedBattle;
 
     internal static List<CoopPlayer> Snapshot()
     {
@@ -113,6 +114,38 @@ internal static class CoopRoster
         return false;
     }
 
+    internal static bool WaveHostFinished(int battleId)
+    {
+        lock (Gate)
+        {
+            if (HostWavesFinishedBattle == battleId) return true;
+            foreach (var player in Players)
+                if (player.Host && player.BattleId == battleId)
+                    return player.Won || (!HostWavesFinishedBattle.HasValue && player.Dead);
+            return false;
+        }
+    }
+
+    internal static bool HostDead(int battleId)
+    {
+        lock (Gate)
+            return Players.Exists(p => p.Host && p.Dead && p.BattleId == battleId);
+    }
+
+    internal static bool AllTeammatesDead(int battleId)
+    {
+        lock (Gate)
+        {
+            if (SelfId.Length == 0 || battleId <= 0 || Players.Count < 2)
+                return false;
+
+            foreach (var player in Players)
+                if (player.Id != SelfId && (player.BattleId != battleId || !player.Dead))
+                    return false;
+            return true;
+        }
+    }
+
     internal static void ApplyWelcome(JsonNode? data)
     {
         if (data is not JsonObject o)
@@ -123,6 +156,7 @@ internal static class CoopRoster
             SelfId = ReadString(o["selfId"]);
             Room = ReadString(o["room"]);
             HostVer = ReadString(o["ver"]);
+            HostWavesFinishedBattle = o["waveHostFinishedBattle"] == null ? null : ReadInt(o["waveHostFinishedBattle"]);
             ReadPlayers(o["players"] as JsonArray);
         }
     }
@@ -137,6 +171,8 @@ internal static class CoopRoster
             var room = ReadString(o["room"]);
             if (room.Length > 0)
                 Room = room;
+            if (o["waveHostFinishedBattle"] != null)
+                HostWavesFinishedBattle = ReadInt(o["waveHostFinishedBattle"]);
             ReadPlayers(o["players"] as JsonArray);
         }
     }
@@ -146,6 +182,7 @@ internal static class CoopRoster
         lock (Gate)
         {
             Players.Clear();
+            HostWavesFinishedBattle = null;
             SelfId = Room = HostVer = "";
         }
     }

@@ -160,8 +160,10 @@ internal sealed class GameBridge : ICoopGameBridge
                 break;
 
             case "hostOut":
-                CoopPlugin.Logger.LogWarning($"[coop] host left the battle: {data?.ToJsonString()}");
-                CoopUi.ShowNotice("房主已阵亡，存活队员可继续战斗", 8f);
+            case "hostDown":
+                if (CoopSession.RunActive && CoopSession.InBattle && !CoopSession.LocalDead && !CoopSession.LocalWon &&
+                    data?["battleId"]?.GetValue<int>() == CoopSession.BattleId)
+                    CoopUi.ShowNotice("房主已阵亡，存活队员继续战斗", 8f);
                 break;
 
             case "runOver":

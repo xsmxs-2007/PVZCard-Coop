@@ -137,7 +137,7 @@ internal static partial class CoopUi
     {
         if (!player.Connected) return "离线";
         if (CoopSession.InBattle && player.Dead) return "阵亡";
-        if (CoopSession.InBattle && player.Won) return "已过关";
+        if (CoopSession.InBattle && player.Won && player.BattleId == CoopSession.BattleId) return "等待结算";
         if (CoopSession.InBattle && CoopSession.PlayerReadyForTurn(player.Id)) return "已结束";
         if (!CoopSession.InBattle && player.VoteLayer >= 0) return "已投票";
         return "";
@@ -183,7 +183,7 @@ internal static partial class CoopUi
         }
         string turnSpeed = CoopBattleSpeed.ActiveScale is { } scale ? $"  ·  {scale:0.##}×" : "";
         _turnText!.text = CoopSession.LocalDead ? "已阵亡 · 等待队友过关"
-            : CoopSession.LocalWon ? "已过关 · 等待队友结算"
+            : CoopSession.LocalWon ? "等待全队结算"
             : MyInput.CurrentHandleName == "ExecuteBattle" ? "僵尸回合"
             : CoopSession.SyncTurn ? $"第 {CoopSession.LocalTurn + 1} 回合  ·  已结束 {ready}/{active}{turnSpeed}"
             : $"第 {CoopSession.LocalTurn + 1} 回合{turnSpeed}";

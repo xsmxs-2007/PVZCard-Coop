@@ -16,6 +16,11 @@ internal static class P_WinCurrentGame
 			{
 				return true;
 			}
+			if (i.LocalDead && !i.ForceWinGate)
+			{
+				i.ReportDownedHostWavesFinished();
+				return false;
+			}
 			if (!i.CfgAutoWinAll && !i.ForceWinGate)
 			{
 				i.OnWinDeferred();

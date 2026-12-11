@@ -1,4 +1,5 @@
 using System;
+using BepInEx.Unity.IL2CPP.Utils.Collections;
 using Game.Cards;
 using Game.Cards.Buff;
 using Game.Scene.Battle;
@@ -451,20 +452,31 @@ internal static class CardSetDriverPatch
 internal static class CardDriverDestroySelfPatch
 {
     [HarmonyPrefix]
-    private static void Prefix(CardDriver __instance)
+    private static bool Prefix(CardDriver __instance, ref Il2CppSystem.Collections.IEnumerator __result)
     {
         try
         {
             if (__instance == null || __instance.IsDead)
-                return;
+                return true;
 
-            EnemySync.OnCardDestroyed(__instance.Card);
+            var card = __instance.Card;
+            if (card?.cardData is { IsEnemy: true, Health: > 0 } data && data.CardType >= CardType.Boss1 &&
+                EnemySync.Active && EnemySync.TryGetId(card, out _) && CoopRuntime.Host?.HasLivingTeammate == true)
+            {
+                if (!CoopSession.LocalDead) CoopSession.ReportLocalDeath("boss reached the host house");
+                __result = KeepBossCard().WrapToIl2Cpp();
+                return false;
+            }
+            EnemySync.OnCardDestroyed(card);
         }
         catch (Exception e)
         {
             CoopPlugin.Logger.LogWarning($"[coop] escaped patch failed: {e.Message}");
         }
+        return true;
     }
+
+    private static System.Collections.IEnumerator KeepBossCard() { yield break; }
 }
 
 /// <summary>Remote lethal hits run the native death path after displaying the teammate's number.</summary>

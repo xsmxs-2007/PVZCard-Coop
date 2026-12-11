@@ -1,11 +1,11 @@
-PVZCard 联机 0.12.16（Android）
+PVZCard 联机 0.12.21（Android）
 
 适配游戏 0.4.3。Android 支持局域网开房和加入 Windows 房间。Windows 房主使用 2.6.4 或更新版本时，下一波原生预览会显示房主对应列的实际僵尸属性。
 
 安装
-1. Windows 端按 PVZCard.Coop.Windows-BepInEx-2.6.12.zip 内的说明更新插件。若曾装过旧 WaveHost，先用旧安装包的 uninstall.ps1 卸载。
+1. Windows 端按 PVZCard.Coop.Windows-BepInEx-2.6.17.zip 内的说明更新插件。若曾装过旧 WaveHost，先用旧安装包的 uninstall.ps1 卸载。
 2. 手机安装游戏原版 APK 和 NextBep 的 BepInEx Android Launcher。在 Launcher 创建 PVZCoop 整合包。启动器构建见 https://github.com/NextBep/BepInEx.Android.Launcher/actions/workflows/build.yml 。
-3. 将 PVZCard.Coop.Android.dll 和压缩包里的 p2p 文件夹一起放入 PVZCoop 整合包的 plugins/。在 Launcher 管理整合包时可查看其位置。不同启动器版本的内部存储根目录可为 BepInEx_Launcher 或 BepInEx_Android，整合包路径为 com.BurningToilet.PVZCard/modpacks/PVZCoop/plugins/。p2p/libdatachannel.so 用于 ARM64 P2P。
+3. 将 PVZCard.Coop.Android.dll 和压缩包里的 p2p、audio 文件夹一起放入 PVZCoop 整合包的 plugins/，或直接导入对应的 .bal 整合包。在 Launcher 管理整合包时可查看其位置。不同启动器版本的内部存储根目录可为 BepInEx_Launcher 或 BepInEx_Android，整合包路径为 com.BurningToilet.PVZCard/modpacks/PVZCoop/plugins/。p2p/libdatachannel.so 用于 ARM64 P2P。
 4. 从 Launcher 的「整合包 → PVZCoop」启动游戏。配置在首次启动时生成。压缩包内的 JSON 是空白地址的初始配置，也可放在整合包的 config/ 下。已有配置可保留，Ver 留空或填 2.3.0。
 5. 使用配套的 .bal 文件时，在 Launcher 为 PVZCard 选择「导入整合包」。现有存档继续使用原整合包的玩家配置。
 
@@ -25,6 +25,7 @@ P2P 配对
 1. 房主创建房间，点「生成 P2P 邀请」并复制邀请。Windows 在房间的 P2P 操作区生成邀请。
 2. 客机复制邀请后打开联机大厅。Android 在「地址加入」点「粘贴 P2P 邀请」。生成应答后复制给房主。
 3. 房主点「粘贴应答」，等客机进入房间。P2P 使用 WebRTC 直接连接，可用性取决于两端网络和 NAT。
+4. 对局中掉线时，插件会尝试重开数据通道。自动恢复失败时，可重新交换邀请和应答找回原席位。网络拥堵时，观战可能跳过部分画面更新。
 
 手机开房与续玩
 1. 手机主菜单打开「局域网联机」，点「创建房间」。队友在同一局域网从「附近房间」加入，也可输入手机房间显示的地址和端口。
@@ -35,6 +36,10 @@ P2P 配对
 
 本版范围和验证
 0.12.16 观战时点队友场上的卡牌可打开本体卡牌说明，点空白处可关闭。队友使用 Windows 2.6.12 或 Android 0.12.16 及更新版本时会同步其实际技能说明。
+0.12.17 修复跟随房主刷怪的客机在波次间提前上报胜利。队友率先清场时，联机队伍会显示「等待结算」。
+0.12.19 同场队友全部阵亡、自己仍能战斗时，会循环播放 plugins/audio/last-survivor.mp3。离开战斗后恢复本体音乐。
+0.12.20 房主阵亡后，存活队员仍可推进回合并打完剩余波次。队伍获胜后，阵亡的房主复活并进入本体奖励。
+0.12.21 内附的《雨爱DJ（高音质版）》按本体常规战斗音乐的响度中位数调整为 −13.8 LUFS，音量继续跟随游戏的音乐设置。
 0.12.15 移除常驻的「联机」按钮，联机局内的大厅入口移到本体设置。单机的海盗船阵亡后，沿用安全的下一波生成路径安排船长。
 0.12.14 新增地图自动存档与战斗「立即同步」。观战时点场上的卡牌查看生命、护甲和攻击。IPv6 地址可按 [地址]:端口 粘贴，局域网自动发现使用 IPv4 广播。
 0.12.14 默认开启自动存档，可把配置 JSON 中的 AutoSave 设为 false。

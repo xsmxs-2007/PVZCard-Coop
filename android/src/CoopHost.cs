@@ -40,6 +40,7 @@ internal sealed partial class CoopHost : IDisposable
     private float _beaconAt, _nextRoomHeartbeat, _nextTravelAt;
     private float _nextCoopHeartbeat;
     private int _battle, _turn, _seed;
+    private int _hostWavesFinishedBattle;
     private bool _disposed, _resultsReleased;
     private JsonObject? _travel;
     private string _event = "";
@@ -50,6 +51,7 @@ internal sealed partial class CoopHost : IDisposable
     private bool RoomReady => !Running && !CheckpointBusy && _members.All(p => p.Connected && (p.Host || p.Ready));
     internal bool CanStart => RoomReady && _members.Count > 1;
     internal bool CanInviteP2p => Running ? _members.Any(p => !p.Connected) : _members.Count < MaxPlayers;
+    internal bool HasLivingTeammate => Connected.Any(p => !p.Host && p.Entered && !p.Dead && !p.Won);
     internal void AttachP2p(System.IO.Stream stream) => _server.Attach(new FrameChannel(stream));
 
     internal CoopHost(CoopConfig config)
@@ -159,6 +161,7 @@ internal sealed partial class CoopHost : IDisposable
     private JsonObject RoomState() => new()
     {
         ["room"] = _room,
+        ["waveHostFinishedBattle"] = _hostWavesFinishedBattle,
         ["players"] = JsonSerializer.SerializeToNode(_members.Select(p => new
         {
             id = p.Id, name = p.Name, host = p.Host, ready = p.Ready, connected = p.Connected,
@@ -341,6 +344,8 @@ internal sealed partial class CoopHost : IDisposable
             case "battleDead" when Running && InCurrentBattle(data):
                 member.Dead = true;
                 _readyForTurn.Remove(member.Id);
+                if (member.Host && Connected.Any(p => !p.Dead && !p.Won))
+                    Broadcast("hostDown", new JsonObject { ["battleId"] = _battle }, false);
                 CheckResults();
                 CheckTurn();
                 break;
@@ -459,6 +464,7 @@ internal sealed partial class CoopHost : IDisposable
     private void ResetBattle()
     {
         _resultsReleased = false;
+        _hostWavesFinishedBattle = 0;
         _readyForTurn.Clear();
         ResetEnemyAuthority();
         foreach (var p in _members)
@@ -480,6 +486,7 @@ internal sealed partial class CoopHost : IDisposable
         var data = TurnState();
         data["scene"] = _owner.Scene;
         data["players"] = RoomState()["players"]?.DeepClone();
+        data["waveHostFinishedBattle"] = _hostWavesFinishedBattle;
         data["hp"] = EnemySnapshot();
         return data;
     }
@@ -523,6 +530,15 @@ internal sealed partial class CoopHost : IDisposable
             _resultsReleased = true;
             Broadcast("allWon", new JsonObject { ["battleId"] = _battle }, true);
         }
+    }
+
+    internal void ReportDownedHostWavesFinished(int battleId)
+    {
+        if (!Running || _battle <= 0 || battleId != _battle || !_owner.Dead || _hostWavesFinishedBattle == _battle)
+            return;
+        _hostWavesFinishedBattle = _battle;
+        PublishRoom();
+        CoopPlugin.Logger.LogInfo($"[coop] downed host finished native waves for battle {_battle}");
     }
 
     private void Disconnected(CoopLanServer.Peer peer)
@@ -573,7 +589,8 @@ internal sealed partial class CoopHost : IDisposable
 
     private static string Encode(string type, JsonObject? payload) =>
         JsonSerializer.Serialize(new { t = type, d = payload });
-    private static void Send(CoopLanServer.Peer peer, string type, JsonObject? data) => peer.Send(Encode(type, data));
+    private static void Send(CoopLanServer.Peer peer, string type, JsonObject? data) =>
+        peer.Send(Encode(type, data), spectatorState: type == "watchState");
 
     private static void Reject(CoopLanServer.Peer peer, string type, JsonObject? data)
     {

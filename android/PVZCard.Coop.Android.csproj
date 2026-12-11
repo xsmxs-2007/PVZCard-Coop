@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>PVZCard.Coop.Android</AssemblyName>
     <RootNamespace>PVZCard.Coop.Android</RootNamespace>
-    <Version>0.12.16</Version>
+    <Version>0.12.21</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -21,6 +21,8 @@
     <Compile Include="..\src\P2pNative.cs" Link="Transport\P2pNative.cs" />
     <Compile Include="..\src\P2pConnection.cs" Link="Transport\P2pConnection.cs" />
     <Compile Include="..\src\P2pDataStream.cs" Link="Transport\P2pDataStream.cs" />
+    <Compile Include="..\src\CoopSurvivorMusic.cs" Link="CoopSurvivorMusic.cs" />
+    <Compile Include="..\src\DownedHostBattlePatch.cs" Link="DownedHostBattlePatch.cs" />
     <Compile Include="..\src\SpectatorCardInspection.cs" Link="SpectatorCardInspection.cs" />
     <EmbeddedResource Include="$(AndroidNativeLibrary)" LogicalName="PVZCard.Coop.Android.libdatachannel.so"
         Condition="'$(AndroidNativeLibrary)' != ''" />
@@ -55,6 +57,10 @@
     </Reference>
     <Reference Include="UnityEngine.AndroidJNIModule">
       <HintPath>$(GameInteropDir)\UnityEngine.AndroidJNIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(GameInteropDir)\UnityEngine.AudioModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="UnityEngine.PhysicsModule">

@@ -10,12 +10,36 @@ internal sealed class P2pDataStream : Stream
 {
     internal const int ChunkSize = 16 * 1024;
     private const int MaxQueuedBytes = 8 * 1024 * 1024;
+    private const int TransientQueueThreshold = 32 * 1024;
+    private const int HandshakeTimeoutMs = 15_000;
+    private const int ReceiveFallbackMs = 1_000;
     private readonly object channelGate = new();
+    private readonly object readSignal = new();
     private readonly byte[] received = new byte[ChunkSize];
+    private readonly ChannelCallback wakeReader;
+    private readonly int openedAt = Environment.TickCount;
     private int channel;
+    private int readVersion, handshakeComplete;
     private int pendingOffset, pendingCount;
 
-    internal P2pDataStream(int channel) => this.channel = channel;
+    internal P2pDataStream(int channel)
+    {
+        this.channel = channel;
+        wakeReader = (_, _) => SignalReader();
+        rtcSetAvailableCallback(channel, wakeReader);
+        rtcSetClosedCallback(channel, wakeReader);
+    }
+
+    internal void CompleteHandshake() => Volatile.Write(ref handshakeComplete, 1);
+
+    private void SignalReader()
+    {
+        lock (readSignal)
+        {
+            Interlocked.Increment(ref readVersion);
+            Monitor.Pulse(readSignal);
+        }
+    }
 
     public override bool CanRead => Volatile.Read(ref channel) >= 0;
     public override bool CanWrite => CanRead;
@@ -32,9 +56,13 @@ internal sealed class P2pDataStream : Stream
         if (count == 0) return 0;
         while (pendingCount == 0)
         {
+            int version = Volatile.Read(ref readVersion);
             lock (channelGate)
             {
                 if (channel < 0) return 0;
+                if (Volatile.Read(ref handshakeComplete) == 0 &&
+                    unchecked(Environment.TickCount - openedAt) >= HandshakeTimeoutMs)
+                    throw new IOException("P2P 入房握手超时");
                 int length = received.Length;
                 int result = rtcReceiveMessage(channel, received, ref length);
                 if (result == 0 && length > 0)
@@ -46,7 +74,11 @@ internal sealed class P2pDataStream : Stream
                 if (rtcIsClosed(channel)) return 0;
                 if (result != Unavailable) throw new IOException("P2P 数据通道接收出错");
             }
-            Thread.Sleep(3);
+            lock (readSignal)
+            {
+                // A callback may run between receiving no data and taking this lock.
+                if (version == readVersion) Monitor.Wait(readSignal, ReceiveFallbackMs);
+            }
         }
         int copied = Math.Min(count, pendingCount);
         Buffer.BlockCopy(received, pendingOffset, buffer, offset, copied);
@@ -55,12 +87,17 @@ internal sealed class P2pDataStream : Stream
         return copied;
     }
 
-    public override void Write(byte[] buffer, int offset, int count)
+    public override void Write(byte[] buffer, int offset, int count) => WriteFrame(buffer, offset, count, transient: false);
+
+    internal bool WriteFrame(byte[] buffer, int offset, int count, bool transient)
     {
         lock (channelGate)
         {
             if (channel < 0 || !rtcIsOpen(channel)) throw new IOException("P2P 数据通道已关闭");
-            if (rtcGetBufferedAmount(channel) > MaxQueuedBytes - count)
+            int queued = rtcGetBufferedAmount(channel);
+            if (transient && (queued >= TransientQueueThreshold || queued > MaxQueuedBytes - count))
+                return false;
+            if (queued > MaxQueuedBytes - count)
                 throw new IOException("P2P 发送队列超限");
             var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
             try
@@ -75,18 +112,23 @@ internal sealed class P2pDataStream : Stream
                 }
             }
             finally { pinned.Free(); }
+            return true;
         }
     }
 
     protected override void Dispose(bool disposing)
     {
+        int closedChannel;
         lock (channelGate)
         {
-            if (channel >= 0)
-            {
-                rtcDeleteDataChannel(channel);
-                Volatile.Write(ref channel, -1);
-            }
+            closedChannel = channel;
+            Volatile.Write(ref channel, -1);
+        }
+        if (closedChannel >= 0)
+        {
+            SignalReader();
+            rtcDeleteDataChannel(closedChannel);
+            GC.KeepAlive(wakeReader);
         }
         base.Dispose(disposing);
     }

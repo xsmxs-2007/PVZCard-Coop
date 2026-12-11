@@ -9,7 +9,7 @@ internal static class P_CanEndMyTurn
 	private static void Postfix(ref bool __result)
 	{
 		CoopSession i = CoopSession.I;
-		if (i.RunActive && i.CfgSyncTurn && __result && !i.CanEndTurnLocal())
+		if (i.RunActive && i.InBattle && __result && (i.LocalDead || (i.CfgSyncTurn && !i.CanEndTurnLocal())))
 		{
 			__result = false;
 		}

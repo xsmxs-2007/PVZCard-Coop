@@ -9,7 +9,7 @@ internal static class P_EndMyTurnKey
 	private static void Postfix(ref bool __result)
 	{
 		CoopSession i = CoopSession.I;
-		if (i.RunActive && i.InBattle && i.CfgSyncTurn)
+		if (i.RunActive && i.InBattle && (i.CfgSyncTurn || i.LocalDead))
 		{
 			__result = false;
 		}

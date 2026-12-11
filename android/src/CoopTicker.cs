@@ -11,6 +11,8 @@ namespace PVZCard.Coop.Android;
 /// </summary>
 public sealed class CoopTicker : MonoBehaviour
 {
+    private bool _paused;
+
     public CoopTicker(IntPtr pointer) : base(pointer)
     {
     }
@@ -24,5 +26,21 @@ public sealed class CoopTicker : MonoBehaviour
         CoopUi.Tick();
     }
 
-    private void LateUpdate() => CoopSpectator.LateTick();
+    private void LateUpdate()
+    {
+        bool inBattle = !_paused && CoopSession.RunActive && CoopSession.InBattle && CoopRuntime.IsConnected &&
+            CoopSession.PlayerCount > 1;
+        bool lastSurvivor = inBattle && !CoopSession.LocalDead && !CoopSession.LocalWon &&
+            CoopRoster.AllTeammatesDead(CoopSession.BattleId);
+        CoopSurvivorMusic.Tick(inBattle, lastSurvivor);
+        CoopSpectator.LateTick();
+    }
+
+    private void OnApplicationPause(bool paused)
+    {
+        _paused = paused;
+        if (paused) CoopSurvivorMusic.Suspend();
+    }
+
+    private void OnDestroy() => CoopSurvivorMusic.Suspend();
 }

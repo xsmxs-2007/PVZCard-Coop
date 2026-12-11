@@ -29,8 +29,13 @@ public sealed class FrameChannel : IDisposable
 
     internal FrameChannel(Stream stream) => _stream = stream;
 
+    internal bool UsesP2p => _stream is P2pDataStream;
+
+    internal void CompleteP2pHandshake() => (_stream as P2pDataStream)?.CompleteHandshake();
+
     internal void AllowIdle()
     {
+        CompleteP2pHandshake();
         if (_stream.CanTimeout)
             _stream.ReadTimeout = System.Threading.Timeout.Infinite;
     }
@@ -51,7 +56,9 @@ public sealed class FrameChannel : IDisposable
         return Encoding.UTF8.GetString(body);
     }
 
-    public void WriteFrame(string json)
+    public void WriteFrame(string json) => WriteFrame(json, transient: false);
+
+    internal bool WriteFrame(string json, bool transient)
     {
         var body = Encoding.UTF8.GetBytes(json);
         if (body.Length > MaxFrame)
@@ -65,8 +72,11 @@ public sealed class FrameChannel : IDisposable
             frame[2] = (byte)((body.Length >> 16) & 0xFF);
             frame[3] = (byte)((body.Length >> 24) & 0xFF);
             Buffer.BlockCopy(body, 0, frame, 4, body.Length);
+            if (transient && _stream is P2pDataStream p2p)
+                return p2p.WriteFrame(frame, 0, frame.Length, transient: true);
             _stream.Write(frame, 0, frame.Length);
             _stream.Flush();
+            return true;
         }
     }
 

@@ -132,8 +132,7 @@ public sealed class CoopClient
 
         try
         {
-            SendRaw(channel, type, data);
-            return true;
+            return SendRaw(channel, type, data);
         }
         catch (Exception e)
         {
@@ -204,6 +203,7 @@ public sealed class CoopClient
                     var ver = data?["ver"]?.GetValue<string>();
                     var players = data?["players"] as JsonArray;
 
+                    _channel?.CompleteP2pHandshake();
                     _connected = true;
                     _connecting = false;
                     CoopPlugin.Logger.LogInfo($"[coop] <- welcome selfId={selfId} room={room} hostVer={ver ?? "(none)"} players={players?.Count ?? 0}");
@@ -262,14 +262,15 @@ public sealed class CoopClient
         CoopRuntime.OnMessage(this, type, data);
     }
 
-    private static void SendRaw(FrameChannel channel, string type, JsonObject data)
+    private static bool SendRaw(FrameChannel channel, string type, JsonObject data)
     {
         var envelope = new JsonObject
         {
             ["t"] = type,
             ["d"] = data,
         };
-        channel.WriteFrame(envelope.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
+        return channel.WriteFrame(envelope.ToJsonString(new JsonSerializerOptions { WriteIndented = false }),
+            transient: type == "watchState");
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s.Substring(0, max) + "...";

@@ -95,6 +95,17 @@ public class CoopRuntime : MonoBehaviour
 		gameObject.AddComponent<CoopSpectatorDriver>();
 	}
 
+	private void LateUpdate()
+	{
+		var session = CoopSession.I;
+		var local = session.LocalPlayer;
+		bool inBattle = session.RunActive && session.InBattle && !session.Reconnecting &&
+			local != null && session.Players.Count > 1;
+		bool lastSurvivor = inBattle && !session.LocalDead && !session.LocalWon &&
+			session.Players.All(player => player == local || player.battleId == session.CurrentBattleId && player.dead);
+		CoopSurvivorMusic.Tick(inBattle, lastSurvivor);
+	}
+
 	private void Update()
 	{
 		try

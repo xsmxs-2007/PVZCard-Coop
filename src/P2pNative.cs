@@ -41,6 +41,9 @@ internal static class P2pNative
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate void EventCallback(int connection, int value, IntPtr context);
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate void ChannelCallback(int channel, IntPtr context);
+
     internal static void Load()
     {
         if (module != IntPtr.Zero) return;
@@ -126,6 +129,8 @@ internal static class P2pNative
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcGetDataChannelLabel(int channel, byte[] buffer, int size);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcDeleteDataChannel(int channel);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcGetBufferedAmount(int channel);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcSetAvailableCallback(int channel, ChannelCallback callback);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcSetClosedCallback(int channel, ChannelCallback callback);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcReceiveMessage(int channel, byte[] buffer, ref int size);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] internal static extern int rtcSendMessage(int channel, IntPtr buffer, int size);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] [return: MarshalAs(UnmanagedType.I1)]

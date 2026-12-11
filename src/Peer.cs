@@ -16,7 +16,7 @@ public class Peer
 
 	private Thread _reader;
 
-	private volatile bool _alive = true;
+	private int _closed;
 	private int sendingSpectatorState;
 
 	public string Id;
@@ -29,7 +29,7 @@ public class Peer
 	internal bool CoopHeartbeat;
 	internal float LastCoopMessage;
 
-	public bool Alive => _alive;
+	public bool Alive => Volatile.Read(ref _closed) == 0;
 
 	public event Action<Peer, string> Message;
 
@@ -40,10 +40,10 @@ public class Peer
 		_client = client;
 		_client.NoDelay = true;
 		_stream = client.GetStream();
-		_alive = true;
 	}
 
 	internal Peer(Stream stream) => _stream = stream;
+	internal void CompleteHandshake() => (_stream as P2pDataStream)?.CompleteHandshake();
 
 	public void Start()
 	{
@@ -61,7 +61,7 @@ public class Peer
 		try
 		{
 			byte[] array = new byte[4];
-			while (_alive)
+			while (Alive)
 			{
 				if (!ReadExact(array, 4))
 				{
@@ -97,31 +97,7 @@ public class Peer
 		}
 		finally
 		{
-			if (_alive)
-			{
-				_alive = false;
-				try
-				{
-					this.Closed?.Invoke(this, arg);
-				}
-				catch
-				{
-				}
-				try
-				{
-					_stream.Close();
-				}
-				catch
-				{
-				}
-				try
-				{
-					_client?.Close();
-				}
-				catch
-				{
-				}
-			}
+			Close(arg);
 		}
 	}
 
@@ -139,9 +115,11 @@ public class Peer
 		return true;
 	}
 
-	public void Send(string json)
+	public void Send(string json) => Send(json, transient: false);
+
+	private void Send(string json, bool transient)
 	{
-		if (!_alive)
+		if (!Alive)
 		{
 			return;
 		}
@@ -153,8 +131,13 @@ public class Peer
 		{
 			try
 			{
-				_stream.Write(array, 0, array.Length);
-				_stream.Flush();
+				if (transient && _stream is P2pDataStream p2p)
+					p2p.WriteFrame(array, 0, array.Length, transient: true);
+				else
+				{
+					_stream.Write(array, 0, array.Length);
+					_stream.Flush();
+				}
 			}
 			catch (Exception ex)
 			{
@@ -171,22 +154,23 @@ public class Peer
 
 	internal void SendSpectatorState(Envelope envelope)
 	{
-		if (!_alive || Interlocked.CompareExchange(ref sendingSpectatorState, 1, 0) != 0) return;
+		if (!Alive || Interlocked.CompareExchange(ref sendingSpectatorState, 1, 0) != 0) return;
 		ThreadPool.QueueUserWorkItem(_ =>
 		{
-			try { Send(envelope); }
+			try { Send(envelope.ToJson(), transient: true); }
 			catch (Exception ex) { Log.Error("spectator send: " + ex.Message); }
 			finally { Volatile.Write(ref sendingSpectatorState, 0); }
 		});
 	}
 
-	public void Close()
+	public void Close() => Close("local close");
+
+	private void Close(string reason)
 	{
-		if (!_alive)
+		if (Interlocked.Exchange(ref _closed, 1) != 0)
 		{
 			return;
 		}
-		_alive = false;
 		try
 		{
 			_stream.Close();
@@ -203,7 +187,7 @@ public class Peer
 		}
 		try
 		{
-			this.Closed?.Invoke(this, "local close");
+			this.Closed?.Invoke(this, reason);
 		}
 		catch
 		{

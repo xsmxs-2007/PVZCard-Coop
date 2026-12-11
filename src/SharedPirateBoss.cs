@@ -116,7 +116,7 @@ public static partial class SharedEnemies
         else PendingPirateHits.Enqueue(damage);
     }
 
-    private static bool PirateHostBoardLost => CoopSession.I.LocalDead || LocalEscapes.Contains(pirateShipId);
+    private static bool PirateHostBoardLost => LocalEscapes.Contains(pirateShipId);
 
     private static void ApplyDetachedPirateHit(int damage)
     {

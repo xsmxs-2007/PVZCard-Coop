@@ -215,6 +215,9 @@ public partial class CoopSession
 	private int _lastMoneySent = -1;
 
 	public bool LocalDead;
+	internal bool IsDownedBattleHost => IsHost && RunActive && InBattle && LocalDead;
+	private int _hostWavesFinishedBattle;
+	private int _lastWaveTurnSent = -1;
 
 	public bool LocalWon;
 
@@ -1074,6 +1077,7 @@ public partial class CoopSession
 		_lastMoneySent = -1;
 		ReadyIds.Clear();
 		CurrentBattleId = 0;
+		_hostWavesFinishedBattle = 0;
 		PendingBattleConfig = null;
 		PendingEventId = null;
 		PendingEventToStore = false;
@@ -1213,6 +1217,20 @@ public partial class CoopSession
 			return;
 		peer.LastCoopMessage = Time.realtimeSinceStartup;
 		if (t == "coopPong") return;
+		if (t == "waveTurn")
+		{
+			if (IsDownedBattleHost && !CfgSyncTurn && env.d?.Value<int?>("battleId") == CurrentBattleId &&
+				Players.Any(p => p.id == peer.Id && p.connected && !p.dead && !p.won && p.battleId == CurrentBattleId))
+			{
+				int turn = env.d.Value<int?>("turn") ?? -1;
+				if (turn >= 0 && (!_peerTurn.TryGetValue(peer.Id, out int previous) || turn > previous))
+				{
+					_peerTurn[peer.Id] = turn;
+					_peerTurnBattle[peer.Id] = CurrentBattleId;
+				}
+			}
+			return;
+		}
 		if (CoopSpectator.Handles(t))
 		{
 			CoopSpectator.Route(this, env, peer.Id);
@@ -1273,11 +1291,13 @@ public partial class CoopSession
 						playerState8.disconnectedAt = 0f;
 						peer.Id = playerState8.id;
 						peer.Name = playerState8.name;
+						peer.CompleteHandshake();
 						peer.Send(Env.Make("welcome", new
 						{
 							selfId = playerState8.id,
 							canCancelTurn = true,
 							mobileWaves = peer.MobileWaves,
+							waveHostFinishedBattle = _hostWavesFinishedBattle,
 							pirateSync = true,
 							ver = CoopVersion.Value,
 							room = RoomName,
@@ -1359,6 +1379,7 @@ public partial class CoopSession
 				string text5 = Guid.NewGuid().ToString("N").Substring(0, 8);
 				peer.Id = text5;
 				peer.Name = name;
+				peer.CompleteHandshake();
 				PlayerState item = new PlayerState
 				{
 					id = text5,
@@ -1374,6 +1395,7 @@ public partial class CoopSession
 					selfId = text5,
 					canCancelTurn = true,
 					mobileWaves = peer.MobileWaves,
+					waveHostFinishedBattle = _hostWavesFinishedBattle,
 					pirateSync = true,
 					token = reconnectTokens[text5],
 					room = RoomName,
@@ -1550,6 +1572,8 @@ public partial class CoopSession
 			case 'a':
 				if (t == "battleDead")
 				{
+					if (!RunActive || !InBattle || (env.d?.Value<int?>("battleId") ?? CurrentBattleId) != CurrentBattleId)
+						break;
 					PlayerState playerState = Players.FirstOrDefault((PlayerState p) => p.id == peer.Id);
 					if (playerState != null)
 					{
@@ -1636,6 +1660,7 @@ public partial class CoopSession
 					BroadcastRoom(immediate: true);
 				}
 				MaybeAllWon();
+				CheckTurnQuorum(CurrentBattleId, LocalTurn);
 				break;
 			}
 			}
@@ -1715,6 +1740,13 @@ public partial class CoopSession
 		string t = env.t;
 		if (t == null)
 		{
+			return;
+		}
+		if (t is "hostDown" or "hostOut")
+		{
+			if (RunActive && InBattle && !LocalDead && !LocalWon &&
+				(env.d?.Value<int?>("battleId") ?? CurrentBattleId) == CurrentBattleId)
+				CoopUI.Notify("房主已阵亡，存活队员继续战斗", new Color(1f, 0.75f, 0.4f));
 			return;
 		}
 		if (t == "coopPing")
@@ -1960,6 +1992,7 @@ public partial class CoopSession
 					break;
 				}
 				string text2 = env.d?["selfId"]?.ToObject<string>();
+				if (!string.IsNullOrEmpty(text2)) Link?.CompleteHandshake();
 				hostCanCancelTurn = env.d.Value<bool?>("canCancelTurn") == true;
 				HostSupportsPirateSync = env.d.Value<bool?>("pirateSync") == true;
 				pendingTurnCancel = null;
@@ -1995,37 +2028,6 @@ public partial class CoopSession
 				if (t == "enemyHp")
 					SharedEnemies.ReceiveVitals(env.d);
 				break;
-			case 'h':
-			{
-				if (!(t == "hostOut"))
-				{
-					break;
-				}
-				int num2 = env.d?["battleId"]?.ToObject<int>() ?? (-1);
-				if (num2 > 0 && num2 != CurrentBattleId)
-				{
-					Log.Info("ignore stale hostOut for battle " + num2 + " (now " + CurrentBattleId + ")");
-					break;
-				}
-				Log.Info("host out -> clearing shared enemies so this turn can finish");
-				try
-				{
-					SharedEnemies.DebugClearBoard();
-				}
-				catch (Exception ex)
-				{
-					Log.Error("hostOut clear: " + ex.Message);
-				}
-				try
-				{
-					CoopUI.Notify("房主已阵亡，清场以结束本场", new Color(1f, 0.75f, 0.4f));
-					break;
-				}
-				catch
-				{
-					break;
-				}
-			}
 			case 'd':
 				if (t == "deckReq" && env.d?["target"]?.ToObject<string>() == CoopConfig.Current.id)
 				{
@@ -2347,6 +2349,7 @@ public partial class CoopSession
 				room = RoomName,
 				players = Players,
 				hpScale = MonsterHpScale,
+				waveHostFinishedBattle = _hostWavesFinishedBattle,
 				atkScale = MonsterAtkScale,
 				skipIn = SkipIn,
 				cfg = CfgPayload()
@@ -3254,6 +3257,8 @@ public partial class CoopSession
 			return;
 		}
 		_lastInitBattle = CurrentBattleId;
+		_hostWavesFinishedBattle = 0;
+		_lastWaveTurnSent = -1;
 		pendingTurnCancel = null;
 		InBattle = true;
 		LocalDead = false;
@@ -3391,7 +3396,7 @@ public partial class CoopSession
 
 	private void CheckTurnQuorum(int battleId, int turn)
 	{
-		if (!IsHost || !RunActive || Executing)
+		if (!IsHost || !RunActive || !InBattle || _allWonSent || Executing)
 		{
 			return;
 		}
@@ -3488,6 +3493,7 @@ public partial class CoopSession
 			throughTurn = Executing || _pendingExecuteBattle == CurrentBattleId ? LocalTurn : LocalTurn - 1,
 			ready = list,
 			players = Players,
+			waveHostFinishedBattle = _hostWavesFinishedBattle,
 			hp = list2,
 			scene = (int)LocalScene
 		}));
@@ -3545,9 +3551,10 @@ public partial class CoopSession
 
 	public void ExecuteTurn(int battleId)
 	{
-		if (RunActive && InBattle && (battleId == 0 || battleId == CurrentBattleId) && !LocalDead && !LocalWon && !Executing)
+		if (RunActive && InBattle && (battleId == 0 || battleId == CurrentBattleId) &&
+			(!LocalDead || IsDownedBattleHost) && !LocalWon && !Executing)
 		{
-			CoopSpectator.Close();
+			if (!LocalDead) CoopSpectator.Close();
 			LocalReady = false;
 			pendingTurnCancel = null;
 			if (!GameReadyForTurn())
@@ -4220,7 +4227,7 @@ public partial class CoopSession
 		}
 		bool winner = Players.Any(p => p.connected && p.won && p.battleId == CurrentBattleId);
 		bool stillFighting = Players.Any(p => p.connected && !p.dead && !(p.won && p.battleId == CurrentBattleId));
-		if (winner && (CfgAutoWinAll || !stillFighting))
+		if (winner && (CfgAutoWinAll && !LocalDead || !stillFighting))
 		{
 			_allWonSent = true;
 			Log.Info("battle complete: release rewards");
@@ -4254,6 +4261,7 @@ public partial class CoopSession
 			}
 			if (LocalDead) ReviveLocal();
 			instance.WinTheGame();
+			MyInput.ReturnHandle("CoopDead");
 			_allWonSent = true;
 			PendingWin = false;
 			_winRetryAt = 0f;
@@ -4290,7 +4298,7 @@ public partial class CoopSession
 
 	public void OnLocalWin()
 	{
-		if (RunActive && InBattle && !LocalWon)
+		if (RunActive && InBattle && !LocalWon && (!LocalDead || ForceWinGate))
 		{
 			LocalWon = true;
 			LocalDead = false;
@@ -4502,7 +4510,7 @@ public partial class CoopSession
 		{
 			Server.Broadcast(Env.Make("someoneWon", new { battleId }));
 		}
-		if (!LocalDead || !InBattle)
+		if (!LocalDead || !InBattle || IsHost)
 		{
 			return;
 		}
@@ -4603,7 +4611,7 @@ public partial class CoopSession
 		{
 			return;
 		}
-		if (Players.Any((PlayerState p) => p.connected && p.won && p.battleId == CurrentBattleId && p.id != CoopConfig.Current.id))
+		if (!IsHost && Players.Any(p => p.connected && p.won && p.battleId == CurrentBattleId && p.id != CoopConfig.Current.id))
 		{
 			Log.Info("death after teammate already won -> revive instead");
 			ReviveLocal();
@@ -4647,6 +4655,9 @@ public partial class CoopSession
 			return;
 		}
 		LocalDead = true;
+		LocalReady = false;
+		ReadyIds.Remove(CoopConfig.Current.id);
+		pendingTurnCancel = null;
 		PlayerState localPlayer2 = LocalPlayer;
 		if (localPlayer2 != null)
 		{
@@ -4655,10 +4666,13 @@ public partial class CoopSession
 		}
 		try
 		{
+			if (BaseMonoManager<RogueManager>.Instance?.player?.data is { Health: > 0 } data)
+				data.Health = 0;
 			MyInput.Handle("CoopDead");
 			BattleManager instance3 = BaseMonoManager<BattleManager>.Instance;
-			if (instance3 != null)
+			if (!IsHost && instance3 != null)
 			{
+				_pendingExecuteBattle = -1;
 				instance3.GetFSM().SwitchState<StateDoNothing>();
 			}
 		}
@@ -4671,17 +4685,18 @@ public partial class CoopSession
 			BroadcastRoom(immediate: true);
 			try
 			{
-				Server?.Broadcast(Env.Make("hostOut", new
+				Server?.Broadcast(Env.Make("hostDown", new
 				{
 					battleId = CurrentBattleId
 				}));
-				Log.Info("host out broadcast battle=" + CurrentBattleId);
+				Log.Info("host down broadcast battle=" + CurrentBattleId);
 			}
 			catch (Exception ex3)
 			{
 				Log.Error("host out broadcast: " + ex3.Message);
 			}
 			CheckWipe();
+			MaybeAllWon();
 			CheckTurnQuorum(CurrentBattleId, LocalTurn);
 		}
 		else
@@ -4692,6 +4707,14 @@ public partial class CoopSession
 			}));
 		}
 		Log.Info("local death battle=" + CurrentBattleId);
+	}
+
+	internal void ReportDownedHostWavesFinished()
+	{
+		if (!IsDownedBattleHost || CurrentBattleId <= 0 || _hostWavesFinishedBattle == CurrentBattleId) return;
+		_hostWavesFinishedBattle = CurrentBattleId;
+		BroadcastRoom(immediate: true);
+		Log.Info("downed host finished native waves for battle " + CurrentBattleId);
 	}
 
 	private void CheckWipe()
@@ -4741,7 +4764,7 @@ public partial class CoopSession
 			}
 			Log.Info("turn counter -> " + LocalTurn);
 		}
-		if (IsHost && !Executing && !_enterPending)
+		if (IsHost && CfgSyncTurn && !Executing && !_enterPending)
 		{
 			List<PlayerState> list = Participants(CurrentBattleId);
 			int num = int.MaxValue;
@@ -4786,7 +4809,7 @@ public partial class CoopSession
 				}
 				num2 = LocalTurn;
 			}
-			bool num3 = (LocalDead || LocalWon) && num2 > LocalTurn;
+			bool num3 = LocalWon && num2 > LocalTurn;
 			if (num3)
 			{
 				if (_catchUpSince <= 0f)
@@ -4808,6 +4831,8 @@ public partial class CoopSession
 			}
 		}
 		bool flag2 = GameReadyForTurn();
+		if (!CfgSyncTurn && flag2)
+			AdvanceWavesWithoutTurnSync();
 		if (_enterPending && (flag2 || Time.realtimeSinceStartup - _enterSince > 25f))
 		{
 			_enterPending = false;
@@ -4841,7 +4866,8 @@ public partial class CoopSession
 			{
 				Executing = false;
 				LocalReady = false;
-				ReadyIds.Clear();
+				// The host may already have received readiness for the next turn during its animation.
+				if (!IsHost) ReadyIds.Clear();
 				_sawBattleState = false;
 				_timeoutCount = 0;
 				Log.Info("turn resolved -> " + LocalTurn);
@@ -4851,7 +4877,7 @@ public partial class CoopSession
 				Log.Info("turn resolve timeout (timeScale=" + Time.timeScale.ToString("0.00") + " limit=" + TurnResolveLimit.ToString("0") + "s)");
 				Executing = false;
 				LocalReady = false;
-				ReadyIds.Clear();
+				if (!IsHost) ReadyIds.Clear();
 				_sawBattleState = false;
 				Log.Info("turn resolve timeout -> released at turn " + LocalTurn);
 				if (_timeoutTurn != LocalTurn)
@@ -4872,11 +4898,28 @@ public partial class CoopSession
 		{
 			int pendingExecuteBattle = _pendingExecuteBattle;
 			_pendingExecuteBattle = -1;
-			if (pendingExecuteBattle == CurrentBattleId)
+			if (pendingExecuteBattle == CurrentBattleId && (!LocalDead || IsDownedBattleHost))
 			{
 				StartExecuteTurn();
 			}
 		}
+	}
+
+	private void AdvanceWavesWithoutTurnSync()
+	{
+		if (IsDownedBattleHost)
+		{
+			if (!Executing && !_allWonSent && _hostWavesFinishedBattle != CurrentBattleId &&
+				Participants(CurrentBattleId).Any(p => _peerTurn.TryGetValue(p.id, out int turn) && turn > LocalTurn &&
+					_peerTurnBattle.TryGetValue(p.id, out int battle) && battle == CurrentBattleId))
+				StartExecuteTurn();
+			return;
+		}
+		if (!IsClient || Reconnecting || LocalDead || LocalWon || _lastWaveTurnSent == LocalTurn ||
+			!Players.Any(p => p.host && p.dead && p.battleId == CurrentBattleId)) return;
+
+		_lastWaveTurnSent = LocalTurn;
+		SendToHost(Env.Make("waveTurn", new { battleId = CurrentBattleId, turn = LocalTurn }));
 	}
 
 	public void ForceUnstickBattle()

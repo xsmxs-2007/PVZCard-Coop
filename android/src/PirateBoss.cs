@@ -284,7 +284,7 @@ internal static class PirateBoss
             HostHits.Clear();
             return;
         }
-        if (CoopSession.LocalDead || EnemySync.IsGone(_shipId))
+        if (EnemySync.IsGone(_shipId))
         {
             while (HostHits.TryDequeue(out int damage))
             {

@@ -17,6 +17,7 @@ internal static class P_EndMyTurnForce
 		{
 			return true;
 		}
+		if (i.InBattle && i.LocalDead) return false;
 		if (!i.CfgSyncTurn)
 		{
 			return true;

@@ -13,21 +13,25 @@ internal sealed class CoopLanServer : IDisposable
     internal sealed class Peer(FrameChannel channel) : IDisposable
     {
         private readonly FrameChannel _channel = channel;
-        private readonly BlockingCollection<string> _outbox = new(64);
-        private readonly SemaphoreSlim _pending = new(24);
+        private readonly BlockingCollection<(string Frame, bool Transient)> _outbox = new(64);
+        private const int MaxPending = 24;
+        private readonly SemaphoreSlim _pending = new(MaxPending);
         private int _closed;
 
         internal bool Closed => Volatile.Read(ref _closed) != 0;
         internal bool Finishing => _outbox.IsAddingCompleted;
         internal void Accepted() => _channel.AllowIdle();
 
-        internal void Send(string frame)
+        internal void Send(string frame, bool spectatorState = false)
         {
             if (Closed)
                 return;
+            bool transient = spectatorState && _channel.UsesP2p;
+            if (transient && _outbox.Count != 0)
+                return;
             try
             {
-                if (!_outbox.TryAdd(frame))
+                if (!_outbox.TryAdd((frame, transient)) && !transient)
                     Dispose();
             }
             catch (InvalidOperationException)
@@ -46,8 +50,11 @@ internal sealed class CoopLanServer : IDisposable
                 while (!Closed && _channel.ReadFrame() is { } frame)
                 {
                     if (JsonNode.Parse(frame) is not JsonObject message ||
-                        message["t"] is not JsonValue kind || !kind.TryGetValue<string>(out var type) ||
-                        !_pending.Wait(0))
+                        message["t"] is not JsonValue kind || !kind.TryGetValue<string>(out var type))
+                        break;
+                    if (_channel.UsesP2p && type == "watchState" && _pending.CurrentCount <= MaxPending - 4)
+                        continue;
+                    if (!_pending.Wait(0))
                         break;
                     MainThreadPump.Post(() =>
                     {
@@ -70,8 +77,8 @@ internal sealed class CoopLanServer : IDisposable
         {
             try
             {
-                foreach (var frame in _outbox.GetConsumingEnumerable())
-                    _channel.WriteFrame(frame);
+                foreach (var (frame, transient) in _outbox.GetConsumingEnumerable())
+                    _channel.WriteFrame(frame, transient);
             }
             catch (Exception e) when (e is System.IO.IOException or ObjectDisposedException)
             {

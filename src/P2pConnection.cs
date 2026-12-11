@@ -13,11 +13,14 @@ namespace PVZCard.Coop;
 internal sealed class P2pConnection : IDisposable
 {
     internal const int MaxDescriptionBytes = 12 * 1024;
+    internal const float HostedReconnectGrace = 75f;
     private const string ChannelLabel = "PVZCard-Coop";
+    private const float ReconnectChannelTimeout = 8f;
     private readonly ConcurrentQueue<int> channels = new();
     private readonly StateCallback onState;
     private readonly EventCallback onGathering, onChannel;
     private int connection = -1, gathering, state, waitingChannel = -1;
+    private float waitingUntil = float.PositiveInfinity;
     private P2pDataStream? attached;
 
     internal string SignalId { get; }
@@ -25,7 +28,6 @@ internal sealed class P2pConnection : IDisposable
     internal bool Connected => Volatile.Read(ref state) == (int)ConnectionState.Connected;
     internal bool Failed => Volatile.Read(ref state) >= (int)ConnectionState.Failed;
     internal bool HasOpenStream => attached?.CanRead == true;
-    internal bool HasWaitingChannel => waitingChannel >= 0;
     internal float IdleSince { get; set; }
 
     internal P2pConnection(string signalId)
@@ -92,10 +94,17 @@ internal sealed class P2pConnection : IDisposable
         return Encoding.UTF8.GetString(description, 0, size - 1);
     }
 
-    internal void OpenReconnectChannel()
+    internal void OpenReconnectChannel(float now)
     {
-        if (Connected && !HasOpenStream && !HasWaitingChannel)
-            waitingChannel = Check(rtcCreateDataChannel(connection, ChannelLabel), "重新建立数据通道");
+        if (!Connected || HasOpenStream) return;
+        if (waitingChannel >= 0)
+        {
+            if (now < waitingUntil || rtcIsOpen(waitingChannel)) return;
+            rtcDeleteDataChannel(waitingChannel);
+            waitingChannel = -1;
+        }
+        waitingChannel = Check(rtcCreateDataChannel(connection, ChannelLabel), "重新建立数据通道");
+        waitingUntil = now + ReconnectChannelTimeout;
     }
 
     internal P2pDataStream? TakeOpenStream()
@@ -105,7 +114,10 @@ internal sealed class P2pConnection : IDisposable
             var label = new byte[64];
             int length = rtcGetDataChannelLabel(channel, label, label.Length);
             if (waitingChannel < 0 && length > 0 && Encoding.UTF8.GetString(label, 0, length - 1) == ChannelLabel)
+            {
                 waitingChannel = channel;
+                waitingUntil = float.PositiveInfinity;
+            }
             else rtcDeleteDataChannel(channel);
         }
         if (waitingChannel < 0 || HasOpenStream) return null;

@@ -48,6 +48,8 @@ internal static class CoopSession
     private static int _deadBattle = -1;
     private static int _pendingAllWonBattle;
     private static bool _winReleased;
+    private static float _nextWaveWinCheck;
+    private static int _lastWaveTurnSent = -1;
     private const string DeathInputHandle = "PVZCardCoopDead";
     private static bool _deathInputHeld;
     private static bool _revivePending;
@@ -792,10 +794,10 @@ internal static class CoopSession
     private static void TryExecuteTurn()
     {
         if (_pendingExecuteBattleId == 0 || _pendingExecuteBattleId != BattleId || !InBattle ||
-            !CoopRuntime.IsConnected || LocalDead || LocalWon)
+            !CoopRuntime.IsConnected || (LocalDead && CoopRuntime.Host == null) || LocalWon)
             return;
 
-        CoopSpectator.Close();
+        if (!LocalDead) CoopSpectator.Close();
         if (WaveSpawn.BlocksTurn || !GameReadyForTurn())
         {
             var now = UnityEngine.Time.realtimeSinceStartup;
@@ -902,6 +904,14 @@ internal static class CoopSession
         if (!RunActive)
             return;
 
+        if (InBattle && !SyncTurn && CoopRuntime.Host == null && !LocalDead && !LocalWon && GameReadyForTurn())
+        {
+            LocalTurn = ReadBattleTurnCount();
+            if (_lastWaveTurnSent != LocalTurn && CoopRoster.HostDead(BattleId) &&
+                CoopRuntime.Send("waveTurn", new JsonObject { ["battleId"] = BattleId, ["turn"] = LocalTurn }))
+                _lastWaveTurnSent = LocalTurn;
+        }
+
         if (InBattle && !_battleEntrySent && BattleId > 0 && BattleSceneReady() && GameReadyForTurn())
         {
             _battleEntrySent = CoopRuntime.Send("battleEntered", new JsonObject { ["battleId"] = BattleId });
@@ -912,7 +922,7 @@ internal static class CoopSession
         if (InBattle && LocalDead && _deadBattle != BattleId)
             OnLocalDeath();
 
-        if (InBattle && (_revivePending || (LocalDead && CoopRoster.TeammateWon(BattleId))) &&
+        if (InBattle && CoopRuntime.Host == null && (_revivePending || (LocalDead && CoopRoster.TeammateWon(BattleId))) &&
             BattleSceneReady() && ReviveLocal())
         {
             OnLocalWin();
@@ -939,6 +949,7 @@ internal static class CoopSession
         EnemySync.ResolveUntagged();
         WaveSpawn.Tick(now);
         PirateBoss.ApplyPending();
+        RetryHostWaveWin(now);
 
         if (now - _lastSanPoll < 1f)
             return;
@@ -1167,6 +1178,8 @@ internal static class CoopSession
         _deadBattle = -1;
         _pendingAllWonBattle = 0;
         _winReleased = false;
+        _nextWaveWinCheck = 0f;
+        _lastWaveTurnSent = -1;
         _allWonRetryAt = -1f;
         WaveSpawn.Reset();
         EnemySync.TagInitial();
@@ -1185,14 +1198,35 @@ internal static class CoopSession
     {
         if (!RunActive || !InBattle || _winReleased)
             return true;
-        if (!WaveSpawn.HasPending && !PirateBoss.AwaitingCaptain && !LocalDead)
+        if (LocalDead && !PirateBoss.AwaitingCaptain)
+            CoopRuntime.Host?.ReportDownedHostWavesFinished(BattleId);
+        if (CanReportLocalWin() && (!WaveSpawn.SuppressLocalWaves || CoopRoster.WaveHostFinished(BattleId)))
             OnLocalWin();
         return false;
     }
 
+    private static bool CanReportLocalWin() =>
+        !LocalWon && !LocalDead && !WaveSpawn.HasPending && !PirateBoss.AwaitingCaptain;
+
+    private static void RetryHostWaveWin(float now)
+    {
+        if (!InBattle || !_battleEntrySent || now < _nextWaveWinCheck || !WaveSpawn.SuppressLocalWaves ||
+            !CanReportLocalWin() || !CoopRoster.WaveHostFinished(BattleId))
+            return;
+
+        _nextWaveWinCheck = now + 0.5f;
+        var scene = SceneSwitcher.Instance;
+        if (scene == null || scene.IsSwitching || scene.CurrentSceneType != SceneType.Battle || !GameReadyForTurn())
+            return;
+
+        // The native check may have run before the host was done spawning. Run it again so a
+        // guest with no remaining enemies can report its win even if no more cards die locally.
+        BaseMonoManager<BattleManager>.Instance?._progressMgr?.CheckIsWin(default);
+    }
+
     internal static void OnTeammateWon(JsonNode? data)
     {
-        if (!RunActive || !InBattle || !LocalDead || data?["battleId"]?.GetValue<int>() != BattleId)
+        if (!RunActive || !InBattle || !LocalDead || CoopRuntime.Host != null || data?["battleId"]?.GetValue<int>() != BattleId)
             return;
         _revivePending = true;
     }
@@ -1257,14 +1291,14 @@ internal static class CoopSession
             LocalDead = true;
             _waitingExecute = false;
             _turnCancelPending = false;
-            _pendingExecuteBattleId = 0;
+            if (CoopRuntime.Host == null) _pendingExecuteBattleId = 0;
             MyInput.Handle(DeathInputHandle);
             _deathInputHeld = true;
             if (CoopMap.Rogue?.player?.data is { } player)
                 player.Health = 0;
             CoopUi.ShowNotice("已阵亡，等待队友完成战斗", 8f);
         }
-        if (CoopRoster.TeammateWon(BattleId))
+        if (CoopRuntime.Host == null && CoopRoster.TeammateWon(BattleId))
         {
             _revivePending = true;
             return;
@@ -1375,8 +1409,10 @@ internal static class CoopSession
     /// <summary>Harmony prefix for BattleManager.EndMyTurn. Return true to run the original.</summary>
     internal static bool OnLocalEndTurn()
     {
-        if (!RunActive || !InBattle || !SyncTurn)
+        if (!RunActive || !InBattle)
             return true;
+        if (LocalDead) return false;
+        if (!SyncTurn) return true;
 
         return RequestEndTurn("EndMyTurn");
     }
@@ -1391,8 +1427,10 @@ internal static class CoopSession
         if (Executing)
             return true;
 
-        if (!RunActive || !InBattle || !SyncTurn)
+        if (!RunActive || !InBattle)
             return true;
+        if (LocalDead) return false;
+        if (!SyncTurn) return true;
 
         return RequestEndTurn("EndMyTurnForce");
     }

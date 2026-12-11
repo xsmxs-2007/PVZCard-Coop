@@ -17,7 +17,7 @@ namespace PVZCard.Coop.Android;
 public sealed class CoopPlugin : BasePlugin
 {
     public const string Guid = "pvzcard.coop.android";
-    public const string VersionString = "0.12.16";
+    public const string VersionString = "0.12.21";
 
     internal static ManualLogSource Logger { get; private set; } = null!;
 

@@ -711,11 +711,11 @@ public static partial class SharedEnemies
 			return;
 		}
 		Log.Info("enemy escaped to house id=" + value + " by=" + (i.IsHost ? "host" : "client") + (i.CfgLeakLocal ? "" : " (shared: removed for everyone)"));
-		if (!i.CfgLeakLocal)
+		if (!i.CfgLeakLocal && !i.IsDownedBattleHost)
 		{
 			i.ReportEscapedShared(value);
 		}
-		else if (i.IsHost)
+		else if (i.IsHost && i.CfgLeakLocal)
 		{
 			_hostLost.Add(value);
 			i.Server?.Broadcast(Env.Make("escapedIds", new
@@ -723,7 +723,7 @@ public static partial class SharedEnemies
 				ids = new List<int>(_hostLost)
 			}));
 		}
-		else
+		else if (!i.IsHost)
 		{
 			i.Link?.Send(Env.Make("escaped", new
 			{
