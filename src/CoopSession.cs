@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -26,6 +25,13 @@ public partial class CoopSession
 	{
 		public bool mobileWaves;
 		public bool coopHeartbeat;
+		public bool lawnEventsV1;
+		public bool vanillaRouteV1;
+		public bool teamFeaturesV1;
+		public string checkpointIdentity, profileId;
+		public string[] profileAliases;
+		public bool androidSave;
+		public bool? legacyNameMatch;
 		public string name;
 
 		public string id;
@@ -102,6 +108,10 @@ public partial class CoopSession
 	public int BattleSerial;
 
 	public int CurrentBattleId;
+
+	internal bool ApplyingMapTravel { get; private set; }
+	internal bool SupportsLawnEvents => IsHost && CoopLawnEventBridge.Available &&
+		Players.All(player => player.host || player.lawnEvents);
 
 	public int CurrentBattleSeed;
 
@@ -218,6 +228,7 @@ public partial class CoopSession
 	internal bool IsDownedBattleHost => IsHost && RunActive && InBattle && LocalDead;
 	private int _hostWavesFinishedBattle;
 	private int _lastWaveTurnSent = -1;
+	private int _authorizedThroughTurn = -1;
 
 	public bool LocalWon;
 
@@ -269,7 +280,7 @@ public partial class CoopSession
 
 	private bool _sawExecuteHandle;
 
-	private readonly ConcurrentQueue<Action> _inbox = new ConcurrentQueue<Action>();
+	private readonly CoopMessagePump _inbox = new CoopMessagePump();
 
 	private float _roomDirtyTimer;
 
@@ -649,9 +660,11 @@ public partial class CoopSession
 			Server = null;
 			return;
 		}
-		Server.PeerConnected += OnPeerConnected;
-		Server.PeerMessage += OnPeerMessage;
-		Server.PeerClosed += OnPeerClosed;
+		var hostServer = Server;
+		hostServer.PeerConnected += OnPeerConnected;
+		hostServer.PeerMessage += (peer, message) => OnPeerMessage(hostServer, peer, message);
+		hostServer.PeerClosed += (peer, reason) => OnPeerClosed(hostServer, peer, reason);
+		TeamPlay.Rules = 0;
 		Mode = CoopMode.Host;
 		CoopUI.ResetLobbySavePicker();
 		Port = Server.Port;
@@ -660,6 +673,9 @@ public partial class CoopSession
 		{
 			id = current.id,
 			name = current.name,
+			profileId = current.Profile.Id,
+			legacyNameMatch = current.Profile.OwnsLegacySaves,
+			profileKeys = CoopPlayerProfile.Keys(new[] { current.Profile.Id }, current.Profile.Aliases),
 			host = true,
 			ready = true,
 			connected = true,
@@ -702,8 +718,13 @@ public partial class CoopSession
 				{
 					name = CoopConfig.Current.name,
 					ver = CoopVersion.Value,
-					checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+					checkpointIdentity = CoopConfig.Current.Profile.CompatibilityId(CoopConfig.Current.checkpointIdentity),
+			legacyNameMatch = CoopConfig.Current.Profile.CanClaimLegacyName,
+			profileId = CoopConfig.Current.Profile.Id,
+			profileAliases = CoopConfig.Current.Profile.Aliases,
 					coopHeartbeat = true,
+					lawnEventsV1 = CoopLawnEventBridge.Available,
+					vanillaRouteV1 = true, teamFeaturesV1 = true,
 					pirateSummons = true
 				};
 				Link.Send(Env.Make("hello", payload));
@@ -716,7 +737,7 @@ public partial class CoopSession
 	private ClientLink MakeClientLink()
 	{
 		var link = new ClientLink();
-		link.Message += OnServerMessage;
+		link.Message += message => OnServerMessage(link, message);
 		link.Closed += reason => OnServerClosed(link, reason);
 		return link;
 	}
@@ -747,8 +768,13 @@ public partial class CoopSession
 		{
 			name = CoopConfig.Current.name,
 			ver = CoopVersion.Value,
-			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			checkpointIdentity = CoopConfig.Current.Profile.CompatibilityId(CoopConfig.Current.checkpointIdentity),
+			legacyNameMatch = CoopConfig.Current.Profile.CanClaimLegacyName,
+			profileId = CoopConfig.Current.Profile.Id,
+			profileAliases = CoopConfig.Current.Profile.Aliases,
 			coopHeartbeat = true,
+			lawnEventsV1 = CoopLawnEventBridge.Available,
+			vanillaRouteV1 = true, teamFeaturesV1 = true,
 			pirateSummons = true
 		}));
 		Status = "P2P 已连接，正在加入房间…";
@@ -759,9 +785,10 @@ public partial class CoopSession
 	{
 		try
 		{
-			if (IsClient && Link != null)
+			if (IsClient && Link is { } leaving)
 			{
-				Link.Send(Env.Make("leave", new { }));
+				Link = null;
+				leaving.Finish(Env.Make("leave", null), UsingP2p ? CoopP2p.DetachClient() : null);
 			}
 		}
 		catch
@@ -818,10 +845,23 @@ public partial class CoopSession
 		}
 	}
 
+	internal void ToggleTeamRule(int flag)
+	{
+		if (!IsHost || RunActive || RunStarting) return;
+		if (Players.Any(p => !p.host && !p.teamFeatures))
+		{
+			CoopUI.Notify("请先让队友更新联机插件");
+			return;
+		}
+		TeamPlay.Rules ^= flag;
+		BroadcastRoom(immediate: true);
+	}
+
 	public object CfgPayload()
 	{
 		return new
 		{
+			teamRules = TeamPlay.Rules,
 			hp = CfgSyncHp,
 			turn = CfgSyncTurn,
 			buffs = CfgSyncBuffs,
@@ -840,6 +880,7 @@ public partial class CoopSession
 	{
 		if (cfg != null)
 		{
+			TeamPlay.Rules = cfg.Value<int?>("teamRules") ?? 0;
 			CfgSyncHp = cfg["hp"]?.ToObject<bool>() ?? CfgSyncHp;
 			CfgSyncTurn = cfg["turn"]?.ToObject<bool>() ?? CfgSyncTurn;
 			CfgSyncBuffs = cfg["buffs"]?.ToObject<bool>() ?? CfgSyncBuffs;
@@ -1064,6 +1105,9 @@ public partial class CoopSession
 
 	public void ResetRunLocal()
 	{
+		TeamPlay.Reset();
+		vanillaEventRoute = null;
+		CoopLawnEventBridge.Reset();
 		ClearNamedSave();
 		RunActive = false;
 		RunStarting = false;
@@ -1103,7 +1147,7 @@ public partial class CoopSession
 		Log.Info("peer connected, waiting hello");
 	}
 
-	private void OnPeerMessage(Peer peer, string json)
+	private void OnPeerMessage(HostServer source, Peer peer, string json)
 	{
 		Envelope env;
 		try
@@ -1115,19 +1159,23 @@ public partial class CoopSession
 			Log.Error("bad message: " + ex.Message);
 			return;
 		}
-		if (env != null)
+		if (env == null) return;
+		void Apply()
 		{
-			_inbox.Enqueue(delegate
-			{
+			if (ReferenceEquals(Server, source) && !peer.Finishing)
 				HandleHostMessage(peer, env);
-			});
 		}
+		if (CoopMessagePump.IsReplaceableSnapshot(env.t, env.d?["description"] is JObject))
+			_inbox.PostSnapshot(peer, CoopMessagePump.SnapshotRoute(null, env.d?.Value<string>("to")), Apply, json.Length);
+		else
+			peer.Dispatch(_inbox, json.Length, Apply);
 	}
 
-	private void OnPeerClosed(Peer peer, string reason)
+	private void OnPeerClosed(HostServer source, Peer peer, string reason)
 	{
-		_inbox.Enqueue(delegate
+		_inbox.Post(delegate
 		{
+			if (!ReferenceEquals(Server, source) || string.IsNullOrEmpty(peer.Id)) return;
 			PlayerState playerState = Players.FirstOrDefault((PlayerState p) => p.id == peer.Id);
 			if (playerState != null && !(Server?.Peers.Any(p => p != peer && p.Id == peer.Id && p.Alive) ?? false))
 			{
@@ -1156,7 +1204,7 @@ public partial class CoopSession
 		});
 	}
 
-	private void OnServerMessage(string json)
+	private void OnServerMessage(ClientLink source, string json)
 	{
 		Envelope env;
 		try
@@ -1168,18 +1216,21 @@ public partial class CoopSession
 			Log.Error("bad server message: " + ex.Message);
 			return;
 		}
-		if (env != null)
+		if (env == null) return;
+		void Apply()
 		{
-			_inbox.Enqueue(delegate
-			{
+			if (ReferenceEquals(source, Link))
 				HandleClientMessage(env);
-			});
 		}
+		if (CoopMessagePump.IsReplaceableSnapshot(env.t, env.d?["description"] is JObject))
+			_inbox.PostSnapshot(source, CoopMessagePump.SnapshotRoute(env.d?.Value<string>("from"), null), Apply, json.Length);
+		else
+			source.Dispatch(_inbox, json.Length, Apply);
 	}
 
 	private void OnServerClosed(ClientLink source, string reason)
 	{
-		_inbox.Enqueue(delegate
+		_inbox.Post(delegate
 		{
 			if (Mode == CoopMode.Client && ReferenceEquals(source, Link))
 			{
@@ -1208,6 +1259,18 @@ public partial class CoopSession
 
 	private void HandleHostMessage(Peer peer, Envelope env)
 	{
+		if (env.t == VanillaEventRoute.VoteMessage)
+		{
+			var player = Players.FirstOrDefault(p => p.id == peer.Id && p.connected);
+			if (RunActive && player != null && vanillaEventRoute is { } route &&
+				env.d?.Value<int?>("battleId") == route.BattleId)
+			{
+				route.Vote(player.id, env.d?.Value<int?>("choice") ?? -1);
+				CheckVanillaEventRoute();
+			}
+			return;
+		}
+
 		string t = env.t;
 		if (t == null)
 		{
@@ -1217,6 +1280,11 @@ public partial class CoopSession
 			return;
 		peer.LastCoopMessage = Time.realtimeSinceStartup;
 		if (t == "coopPong") return;
+		if (t == "teamAction")
+		{
+			TeamPlay.Receive(peer.Id, env.d?.Value<string>("payload") ?? "");
+			return;
+		}
 		if (t == "waveTurn")
 		{
 			if (IsDownedBattleHost && !CfgSyncTurn && env.d?.Value<int?>("battleId") == CurrentBattleId &&
@@ -1275,9 +1343,13 @@ public partial class CoopSession
 				HelloMsg hello = env.Get<HelloMsg>();
 				if (hello?.ver != CoopVersion.Value)
 				{
-					peer.Send(Env.Make("notice", new { text = $"联机版本不同，请安装房主版本 {CoopVersion.Value}" }));
-					peer.Close();
+					peer.Finish(Env.Make("notice", new { text = $"联机版本不同，请安装房主版本 {CoopVersion.Value}" }));
 					break;
+				}
+				if (TeamPlay.Rules != 0 && !hello.teamFeaturesV1)
+				{
+					peer.Finish(Env.Make("notice", new { text = "房间启用了扩展玩法，请更新联机插件" }));
+					return;
 				}
 				peer.MobileWaves = hello.mobileWaves;
 				peer.CoopHeartbeat = hello.coopHeartbeat;
@@ -1288,6 +1360,9 @@ public partial class CoopSession
 					{
 						foreach (var oldLink in Server.Peers.Where(p => p != peer && p.Id == hello.id)) oldLink.Close();
 						playerState8.connected = true;
+						playerState8.lawnEvents = hello.lawnEventsV1;
+						playerState8.vanillaRoute = hello.vanillaRouteV1;
+						playerState8.teamFeatures = hello.teamFeaturesV1;
 						playerState8.disconnectedAt = 0f;
 						peer.Id = playerState8.id;
 						peer.Name = playerState8.name;
@@ -1311,6 +1386,7 @@ public partial class CoopSession
 						}
 						peer.Send(Env.Make("resume", new
 						{
+							completedTrade = TeamPlay.LastExchange(peer.Id),
 							seed = Seed,
 							mapIndex = ((BaseMonoManager<RogueManager>.Instance != null) ? BaseMonoManager<RogueManager>.Instance.CurrentMapIndex : 0),
 							travelSerial = TravelSerial,
@@ -1320,8 +1396,14 @@ public partial class CoopSession
 							battleSeed = LastTravelBattleSeed,
 							config = LastTravelConfig,
 							@event = LastTravelEvent,
-							toStore = LastTravelToStore
+							toStore = LastTravelToStore,
+							vanillaRoute = vanillaEventRoute != null
 						}));
+						if (TeamPlay.Rules != 0) peer.Send(Env.Make("teamState", new { payload = TeamPlay.Encode(TeamPlay.State) }));
+						if (vanillaEventRoute is { Result: >= 0 } resolvedRoute)
+							peer.Send(VanillaEventRouteResult(resolvedRoute));
+                        if (_allWonSent)
+                            peer.Send(Env.Make("allWon", new { battleId = CurrentBattleId }));
 						try
 						{
 							if (InBattle && (CfgSyncTurn || SharedEnemies.Active))
@@ -1340,28 +1422,19 @@ public partial class CoopSession
 				}
 				if (hello.rejoin)
 				{
-					peer.Send(Env.Make("resumeDenied", null));
-					peer.Close();
+					peer.Finish(Env.Make("resumeDenied", null));
 					break;
 				}
 				if (Players.Count >= MaxPlayers)
 				{
-					peer.Send(Env.Make("notice", new
-					{
-						text = "房间已满（最多 " + 8 + " 人）"
-					}));
+					peer.Finish(Env.Make("notice", new { text = "房间已满（最多 " + 8 + " 人）" }));
 					Log.Info("reject peer: room full");
-					peer.Close();
 					break;
 				}
 				if (RunActive)
 				{
-					peer.Send(Env.Make("notice", new
-					{
-						text = "本局已经开始，无法中途加入"
-					}));
+					peer.Finish(Env.Make("notice", new { text = "本局已经开始，无法中途加入" }));
 					Log.Info("reject peer: run already started");
-					peer.Close();
 					break;
 				}
 				string name = (string.IsNullOrWhiteSpace(hello?.name) ? "玩家" : hello.name.Trim());
@@ -1369,7 +1442,16 @@ public partial class CoopSession
 				{
 					name = name.Substring(0, 16);
 				}
-				string text4 = name;
+				string primary = CoopPlayerProfile.Uuid(hello.profileId);
+                string[] keys = CoopPlayerProfile.Keys(new[] { primary, hello.checkpointIdentity }, hello.profileAliases);
+                if (keys.Length != 0 && Players.Any(p => p.profileId == keys[0] ||
+                    (primary.Length == 0 || CoopPlayerProfile.Uuid(p.profileId).Length == 0) &&
+                    p.profileKeys?.Any(keys.Contains) == true))
+                {
+                    peer.Finish(Env.Make("notice", new { text = "这个玩家档案已经在房间中" }));
+                    break;
+                }
+                string text4 = name;
 				int num5 = 2;
 				while (Players.Any((PlayerState p) => p.name == name))
 				{
@@ -1384,6 +1466,13 @@ public partial class CoopSession
 				{
 					id = text5,
 					name = name,
+					profileId = keys.FirstOrDefault(),
+					legacyNameMatch = hello.legacyNameMatch != false,
+					profileKeys = keys,
+					androidSave = hello.androidSave,
+					lawnEvents = hello.lawnEventsV1,
+					vanillaRoute = hello.vanillaRouteV1,
+					teamFeatures = hello.teamFeaturesV1,
 					ready = false,
 					connected = true,
 					scene = 1
@@ -1482,7 +1571,7 @@ public partial class CoopSession
 				if (t == "vote")
 				{
 					PlayerState playerState11 = Players.FirstOrDefault((PlayerState p) => p.id == peer.Id);
-					if (playerState11 != null)
+					if (playerState11 != null && !TeamPlay.BlocksMap && vanillaEventRoute is not { Applied: false })
 					{
 						playerState11.voteLayer = env.d?["layer"]?.ToObject<int>() ?? (-1);
 						playerState11.voteNode = env.d?["node"]?.ToObject<int>() ?? (-1);
@@ -1737,6 +1826,23 @@ public partial class CoopSession
 
 	private void HandleClientMessage(Envelope env)
 	{
+		if (env.t == "teamState")
+		{
+			TeamPlay.ReceiveState(env.d?.Value<string>("payload") ?? "");
+			return;
+		}
+		if (env.t == "teamGift")
+		{
+			TeamPlay.ReceiveGift(env.d.Value<int>("battle"), env.d.Value<string>("receipt"), env.d.Value<int>("choice"));
+			return;
+		}
+		if (env.t == VanillaEventRoute.ResultMessage)
+		{
+			if (RunActive && vanillaEventRoute is { } route && env.d?.Value<int?>("battleId") == route.BattleId)
+				route.ReceiveResult(env.d?.Value<int?>("choice") ?? -1);
+			return;
+		}
+
 		string t = env.t;
 		if (t == null)
 		{
@@ -1911,13 +2017,14 @@ public partial class CoopSession
 						JArray jArray = env.d?["players"] as JArray;
 						string id = CoopConfig.Current.id;
 						string name = CoopConfig.Current.name;
+						bool hasOwnSeat = jArray?.Any(row => row.Value<string>("id") == id) == true;
 						if (jArray != null)
 						{
 							for (int i = 0; i < jArray.Count; i++)
 							{
 								string? obj4 = jArray[i]?["id"]?.ToObject<string>();
 								string text7 = jArray[i]?["name"]?.ToObject<string>();
-								if (!(obj4 != id) || (!string.IsNullOrEmpty(name) && !(text7 != name)))
+								if (obj4 == id || (!hasOwnSeat && !string.IsNullOrEmpty(name) && text7 == name))
 								{
 									_pendingRestoreSan = jArray[i]?["san"]?.ToObject<int>() ?? (-1);
 									_pendingRestoreMaxSan = jArray[i]?["maxSan"]?.ToObject<int>() ?? (-1);
@@ -2098,6 +2205,7 @@ public partial class CoopSession
 					FinishReconnect(ok: false);
 					break;
 				}
+				TeamPlay.ResumeExchange(env.d?.Value<string>("completedTrade"));
 				int valueOrDefault9 = (env.d?["travelSerial"]?.ToObject<int>()).GetValueOrDefault();
 				int num8 = env.d?["layer"]?.ToObject<int>() ?? (-1);
 				int node = env.d?["node"]?.ToObject<int>() ?? (-1);
@@ -2109,9 +2217,12 @@ public partial class CoopSession
 				int valueOrDefault13 = (env.d?["mapIndex"]?.ToObject<int>()).GetValueOrDefault();
 				if (valueOrDefault9 > TravelSerial && num8 >= 0)
 				{
+					BeginVanillaEventRoute(env, valueOrDefault10, eventId);
 					TravelSerial = valueOrDefault9;
 					ApplyTravel(num8, node, valueOrDefault10, valueOrDefault11, configName, eventId, valueOrDefault12, valueOrDefault13);
 				}
+				else if (valueOrDefault9 == TravelSerial)
+					CoopLawnEventBridge.Restore(eventId, valueOrDefault10, valueOrDefault11);
 				FinishReconnect(ok: true);
 				LocalScene = (SceneType)(-1);
 				CoopUI.Notify("已重新连接到房主");
@@ -2134,6 +2245,7 @@ public partial class CoopSession
 					{
 						TravelSerial = valueOrDefault18;
 					}
+					BeginVanillaEventRoute(env, valueOrDefault14, eventId2);
 					BattlePlayerCount = Mathf.Max(1, env.d?["players"]?.ToObject<int>() ?? I.Players.Count);
 					ApplyTravel(layer, node2, valueOrDefault14, valueOrDefault15, configName2, eventId2, valueOrDefault16, valueOrDefault17);
 				}
@@ -2179,15 +2291,9 @@ public partial class CoopSession
 					}
 				}
 				int num = env.d?["turn"]?.ToObject<int>() ?? (-1);
-				if (!IsHost && num > LocalTurn)
-				{
-					Log.Info("resync: adopt host turn " + LocalTurn + " -> " + num);
-					LocalTurn = num;
-					LastTurnSeen = GameBattleState.CurrentBattleTurnCount;
-					Executing = false;
-					LocalReady = false;
-					_sawBattleState = false;
-				}
+				QueueAuthorizedTurns(env.d.Value<int?>("throughTurn") ?? num - 1);
+				if (!Executing && _authorizedThroughTurn < LocalTurn && num == LocalTurn && pendingTurnCancel == null)
+					LocalReady = ReadyIds.Contains(CoopConfig.Current.id);
 				break;
 			}
 			}
@@ -2206,8 +2312,8 @@ public partial class CoopSession
 				{
 					int valueOrDefault19 = (env.d?["battleId"]?.ToObject<int>()).GetValueOrDefault();
 					int turn = env.d.Value<int>("turn");
-					if (valueOrDefault19 == CurrentBattleId && _executedTurns.Add(CurrentBattleId + ":" + turn))
-						ExecuteTurn(valueOrDefault19);
+					if (valueOrDefault19 == CurrentBattleId)
+						QueueAuthorizedTurns(turn);
 				}
 				break;
 			}
@@ -2366,6 +2472,7 @@ public partial class CoopSession
 			{
 				battleId = CurrentBattleId,
 				turn = LocalTurn,
+				throughTurn = _authorizedThroughTurn,
 				ready = ReadyIds.ToList()
 			}));
 		}
@@ -2386,18 +2493,7 @@ public partial class CoopSession
 			RestoreSpeed();
 		}
 		_tick += dt;
-		Action result;
-		while (_inbox.TryDequeue(out result))
-		{
-			try
-			{
-				result();
-			}
-			catch (Exception ex)
-			{
-				Log.Error("inbox action: " + ex);
-			}
-		}
+		_inbox.Drain(64, error => Log.Error("inbox action: " + error));
 		if (SkipIntroPending)
 		{
 			SceneSwitcher instance = SceneSwitcher.Instance;
@@ -2416,7 +2512,15 @@ public partial class CoopSession
 			}
 		}
 		PollLocalState(dt);
+		if (RunActive && TeamPlay.Rules != 0)
+		{
+			TeamMenu.CheckSupport(InBattle && LocalDead);
+			if (IsHost) TeamPlay.TickHost(LocalTurn);
+			if (InBattle && !LocalDead && !LocalWon && !LocalReady && !Executing)
+				TeamPlay.ApplyBenefits(GameReadyForTurn());
+		}
 		TickNamedSave();
+		TickSavedExit();
 		if (_pendingMapIndex >= 0)
 		{
 			SceneSwitcher instance2 = SceneSwitcher.Instance;
@@ -2876,7 +2980,7 @@ public partial class CoopSession
 	{
 		if (RunStarting && SceneSwitcher.Instance != null && !MenuPanelVisible())
 			RunStarting = false;
-		if (!RunActive || RunStarting || LocalDead || busy || _runOverTimer > 0f || scene != SceneType.Start || !MenuPanelVisible())
+		if (!RunActive || RunStarting || busy || _runOverTimer > 0f || scene != SceneType.Start || !MenuPanelVisible())
 		{
 			_menuSince = -1f;
 		}
@@ -3017,12 +3121,12 @@ public partial class CoopSession
 
 	public void RequestVote(int layer, int node)
 	{
-		if (!RunActive)
+		if (!RunActive || TeamPlay.BlocksMap)
 		{
 			return;
 		}
 		SceneSwitcher instance = SceneSwitcher.Instance;
-		if (instance == null || instance.CurrentSceneType != SceneType.OverWorld || instance.IsSwitching || _travelPending || Time.realtimeSinceStartup < _travelCooldown || EventPanelVisible() || LocalScene != SceneType.OverWorld)
+		if (instance == null || instance.CurrentSceneType != SceneType.OverWorld || instance.IsSwitching || _travelPending || Time.realtimeSinceStartup < _travelCooldown || EventPanelVisible() || LocalScene != SceneType.OverWorld || vanillaEventRoute is { Applied: false })
 		{
 			return;
 		}
@@ -3046,6 +3150,7 @@ public partial class CoopSession
 
 	private bool EveryoneInOverworld()
 	{
+		if (vanillaEventRoute is { Applied: false }) return false;
 		for (int i = 0; i < Players.Count; i++)
 		{
 			PlayerState playerState = Players[i];
@@ -3059,7 +3164,7 @@ public partial class CoopSession
 
 	private void CheckVotes()
 	{
-		if (!IsHost || !RunActive || _travelPending || _travelCooldown > Time.realtimeSinceStartup || EventPanelVisible())
+		if (!IsHost || !RunActive || _travelPending || _travelCooldown > Time.realtimeSinceStartup || EventPanelVisible() || vanillaEventRoute is { Applied: false })
 		{
 			return;
 		}
@@ -3098,6 +3203,7 @@ public partial class CoopSession
 
 	private void StartTravel(int layerPos, int nodeIndex, bool force = false)
 	{
+		if (TeamPlay.BlocksMap || SavingBeforeExit || vanillaEventRoute is { Applied: false } || !force && SaveBeforeTravel()) return;
 		RogueManager instance = BaseMonoManager<RogueManager>.Instance;
 		if (instance == null)
 		{
@@ -3135,13 +3241,18 @@ public partial class CoopSession
 		int num = ++BattleSerial;
 		int num2 = Math.Abs(Guid.NewGuid().GetHashCode()) % 1000000000;
 		CurrentBattleId = num;
+		TeamPlay.Travel(num, mapNode.nodeType is MapNodeType.HardFight or MapNodeType.Boss);
 		CurrentBattleSeed = num2;
 		LastBattleConfig = null;
 		LastEventId = null;
 		LastEventToStore = false;
 		VotesClear();
 		BattlePlayerCount = Mathf.Max(1, Players.Count(p => p.connected));
+		vanillaEventRoute = null;
 		ApplyTravelLocal(layerPos, nodeIndex, num, num2, null, null, toStore: false);
+		if (LastEventId == VanillaEventRoute.EventId &&
+			Players.All(player => player.host || player.vanillaRoute))
+			vanillaEventRoute = new VanillaEventRoute(num) { TravelApplied = true };
 		TravelSerial++;
 		LastTravelLayer = layerPos;
 		LastTravelNode = nodeIndex;
@@ -3159,6 +3270,7 @@ public partial class CoopSession
 			battleSeed = num2,
 			config = lastBattleConfig,
 			@event = LastEventId,
+			vanillaRoute = vanillaEventRoute != null,
 			toStore = LastEventToStore,
 			mapIndex = instance.CurrentMapIndex,
 			travelSerial = TravelSerial,
@@ -3170,6 +3282,7 @@ public partial class CoopSession
 
 	private void ApplyTravel(int layer, int node, int battleId, int battleSeed, string configName, string eventId, bool toStore, int mapIndex)
 	{
+		TeamPlay.Travel(battleId);
 		if (!RunActive)
 		{
 			return;
@@ -3233,8 +3346,16 @@ public partial class CoopSession
 				MapNode nodeByNodeIndex = layerList[layerPos].GetNodeByNodeIndex(nodeIndex);
 				if (nodeByNodeIndex != null)
 				{
+					CoopLawnEventBridge.Advance(battleId, battleSeed);
 					nodeByNodeIndex.Layer.Visit(nodeByNodeIndex);
-					nodeByNodeIndex.OnClick();
+					ApplyingMapTravel = true;
+					try { nodeByNodeIndex.OnClick(); }
+					finally { ApplyingMapTravel = false; }
+					if (vanillaEventRoute is { } route && route.BattleId == battleId)
+					{
+						route.TravelApplied = true;
+						route.ApplyResult();
+					}
 					Log.Info("applied travel " + layerPos + "/" + nodeIndex + " type=" + nodeByNodeIndex.nodeType);
 				}
 			}
@@ -3259,6 +3380,7 @@ public partial class CoopSession
 		_lastInitBattle = CurrentBattleId;
 		_hostWavesFinishedBattle = 0;
 		_lastWaveTurnSent = -1;
+		_authorizedThroughTurn = -1;
 		pendingTurnCancel = null;
 		InBattle = true;
 		LocalDead = false;
@@ -3309,7 +3431,8 @@ public partial class CoopSession
 
 	public bool CanEndTurnLocal()
 	{
-		if (!RunActive || !InBattle || Reconnecting || LocalDead || LocalWon || Executing)
+		if (!RunActive || !InBattle || Reconnecting || LocalDead || LocalWon || Executing ||
+			(!IsHost && _authorizedThroughTurn >= LocalTurn))
 		{
 			return false;
 		}
@@ -3445,6 +3568,7 @@ public partial class CoopSession
 			SkipIn = -1f;
 			WaitingNames = "";
 			if (!_executedTurns.Add(battleId + ":" + LocalTurn)) return;
+			_authorizedThroughTurn = LocalTurn;
 			Log.Info("turn execute battle=" + battleId + " turn=" + turn + " keyTurn=" + num + " parts=" + list2.Count + " (" + string.Join(",", list2.Select((PlayerState p) => p.name).ToArray()) + ")");
 			Server?.Broadcast(Env.Make("turnExecute", new { battleId, turn = LocalTurn }));
 			ExecuteTurn(battleId);
@@ -3490,7 +3614,8 @@ public partial class CoopSession
 		{
 			battleId = CurrentBattleId,
 			turn = LocalTurn,
-			throughTurn = Executing || _pendingExecuteBattle == CurrentBattleId ? LocalTurn : LocalTurn - 1,
+			throughTurn = _authorizedThroughTurn,
+			resultsReleased = _allWonSent,
 			ready = list,
 			players = Players,
 			waveHostFinishedBattle = _hostWavesFinishedBattle,
@@ -3506,21 +3631,24 @@ public partial class CoopSession
 	{
 		int valueOrDefault = (d?["battleId"]?.ToObject<int>()).GetValueOrDefault();
 		int valueOrDefault2 = (d?["turn"]?.ToObject<int>()).GetValueOrDefault();
-		if (!RunActive || !InBattle || valueOrDefault != CurrentBattleId || valueOrDefault2 < LocalTurn) return;
-		if (d.Value<int?>("throughTurn") >= LocalTurn && _executedTurns.Add(CurrentBattleId + ":" + LocalTurn))
-			ExecuteTurn(CurrentBattleId);
+		if (!RunActive || !InBattle || valueOrDefault != CurrentBattleId) return;
+        if (d.Value<bool?>("resultsReleased") == true)
+        {
+            ApplyAllWon();
+            return;
+        }
+        if (valueOrDefault2 < LocalTurn) return;
+		QueueAuthorizedTurns(d.Value<int?>("throughTurn") ?? valueOrDefault2 - 1);
 		List<string> list = d?["ready"]?.ToObject<List<string>>() ?? new List<string>();
 		List<HpEntry> list2 = d?["hp"]?.ToObject<List<HpEntry>>() ?? new List<HpEntry>();
 		Log.Info("resync apply: battle=" + valueOrDefault + " turn=" + valueOrDefault2 + " ready=" + list.Count + " hp=" + list2.Count);
 		CurrentBattleId = valueOrDefault;
-		LocalTurn = Math.Max(0, valueOrDefault2);
-		LastTurnSeen = GameBattleState.CurrentBattleTurnCount;
 		ReadyIds.Clear();
 		foreach (string item in list)
 		{
 			ReadyIds.Add(item);
 		}
-		LocalReady = !Executing && _pendingExecuteBattle < 0 && ReadyIds.Contains(CoopConfig.Current.id);
+		LocalReady = !Executing && _authorizedThroughTurn < LocalTurn && valueOrDefault2 == LocalTurn && ReadyIds.Contains(CoopConfig.Current.id);
 		pendingTurnCancel = null;
 		ReadPlayers(d?["players"]);
 		foreach (HpEntry item2 in list2)
@@ -3547,6 +3675,14 @@ public partial class CoopSession
 		{
 			return false;
 		}
+	}
+
+	private void QueueAuthorizedTurns(int throughTurn)
+	{
+		if (!IsClient || !RunActive || !InBattle || !CfgSyncTurn || LocalDead || LocalWon || throughTurn < LocalTurn) return;
+		_authorizedThroughTurn = Math.Max(_authorizedThroughTurn, throughTurn);
+		LocalReady = false;
+		pendingTurnCancel = null;
 	}
 
 	public void ExecuteTurn(int battleId)
@@ -3667,6 +3803,7 @@ public partial class CoopSession
 			CoopSave coopSave = new CoopSave
 			{
 				slotId = activeNamedSave.slotId,
+				teamRelics = TeamPlay.SavedRelics,
 				name = activeNamedSave.name,
 				gameJson = CoopSaveFile.Capture(instance),
 				seed = Seed,
@@ -3684,6 +3821,8 @@ public partial class CoopSession
 				{
 					id = playerState.id,
 					name = playerState.name,
+					profileId = playerState.profileId,
+					profileAliases = playerState.profileKeys,
 					host = playerState.host,
 					connected = playerState.connected,
 					dead = playerState.dead,
@@ -3694,6 +3833,7 @@ public partial class CoopSession
 				};
 				if (playerState.host)
 				{
+					coopSavePlayer.playerJson = CoopSaveFile.WritePlayer(instance.player.data);
 					try
 					{
 						List<CardData> inventoryData = instance.player.data.inventoryData;
@@ -3715,24 +3855,35 @@ public partial class CoopSession
 				}
 				else
 				{
-					var previous = activeNamedSave.players.FirstOrDefault(p => p != null && !p.host &&
-						(p.id == playerState.id || p.name == playerState.name));
+					var previous = MatchSaveSeat(activeNamedSave, playerState);
 					savedPlayerJson.TryGetValue(playerState.id, out coopSavePlayer.playerJson);
-					if (!playerState.connected) coopSavePlayer.playerJson ??= previous?.playerJson;
+					if (previous != null)
+					{
+						coopSavePlayer.profileId = previous.profileId ?? coopSavePlayer.profileId;
+						coopSavePlayer.profileAliases = CoopPlayerProfile.Keys(playerState.profileKeys, previous.profileAliases);
+					}
+					if (!playerState.connected)
+					{
+						coopSavePlayer.playerJson ??= previous?.playerJson;
+						if (coopSavePlayer.playerJson == null && previous == null)
+							throw new InvalidOperationException($"{playerState.name} 的检查点尚未收到，请在其重连后保存");
+					}
 					List<int> list = !playerState.connected && previous != null ? previous.cards : CachedDeck(playerState);
 					if (list != null)
 					{
 						coopSavePlayer.cards.AddRange(list);
 					}
 				}
-				coopSave.players.Add(coopSavePlayer);
+				coopSave.SetPlayer(coopSavePlayer);
 			}
-			if (coopSave.players.Count == 0)
+			if (!coopSave.PlayerRecords.Any())
 			{
-				coopSave.players.Add(new CoopSavePlayer
+				coopSave.SetPlayer(new CoopSavePlayer
 				{
 					id = CoopConfig.Current.id,
 					name = CoopConfig.Current.name,
+					profileId = CoopConfig.Current.Profile.Id,
+					profileAliases = CoopConfig.Current.Profile.Aliases,
 					host = true,
 					connected = true,
 					san = instance.player.data.Health,
@@ -3744,7 +3895,7 @@ public partial class CoopSession
 			activeNamedSave = coopSave;
 			CoopUI.ResetLobbySavePicker();
 			CoopUI.Notify("已保存「" + coopSave.name + "」");
-			Log.Info("host save done players=" + coopSave.players.Count + " decks=" + coopSave.players.FindAll((CoopSavePlayer x) => x.cards != null && x.cards.Count > 0).Count);
+			Log.Info("host save done players=" + coopSave.PlayerRecords.Count() + " decks=" + coopSave.PlayerRecords.Count(x => x.cards != null && x.cards.Count > 0));
 		}
 		catch (Exception ex2)
 		{
@@ -3793,7 +3944,7 @@ public partial class CoopSession
 			return;
 		}
 		int count = RoomIds().Count;
-		int num = ((coopSave.players != null) ? coopSave.players.Count : 0);
+		int num = coopSave.PlayerRecords.Count();
 		Log.Info("load coop save: room=" + count + " save=" + num + " seed=" + coopSave.seed + " map=" + coopSave.mapIndex);
 		if (count > num)
 		{
@@ -3816,7 +3967,7 @@ public partial class CoopSession
 		_pendingLoad = null;
 		if (pendingLoad != null && IsHost && !RunActive && !RunStarting)
 		{
-			if (RoomIds().Count > pendingLoad.players.Count)
+			if (RoomIds().Count > pendingLoad.PlayerRecords.Count())
 				CoopUI.Notify("当前房间人数超过该存档的席位数");
 			else ApplyLoadSave(pendingLoad);
 		}
@@ -3828,7 +3979,23 @@ public partial class CoopSession
 		Log.Info("load coop save cancelled");
 	}
 
-	private void ApplyLoadSave(CoopSave save)
+	private static CoopSavePlayer MatchSaveSeat(CoopSave save, PlayerState player)
+    {
+        var seats = save.PlayerRecords.Where(seat => seat.host == player.host).ToList();
+        var identities = player.profileKeys ?? Array.Empty<string>();
+        var primary = seats.Where(seat => !string.IsNullOrEmpty(seat.profileId) && seat.profileId == player.profileId).ToList();
+        if (primary.Count != 0) return primary.Count == 1 ? primary[0] : null;
+        var byId = seats.Where(seat => identities.Contains(seat.profileId) ||
+            seat.profileAliases?.Any(identities.Contains) == true).ToList();
+        if (byId.Count != 0) return byId.Count == 1 ? byId[0] : null;
+        if (!player.legacyNameMatch) return null;
+        if (player.host && seats.Count == 1 && string.IsNullOrEmpty(seats[0].profileId)) return seats[0];
+        var legacy = seats.Where(seat => string.IsNullOrEmpty(seat.profileId) && (seat.profileAliases?.Length ?? 0) == 0 &&
+            (seat.id == player.id || string.Equals(seat.name, player.name, StringComparison.OrdinalIgnoreCase))).ToList();
+        return legacy.Count == 1 ? legacy[0] : null;
+    }
+
+    private void ApplyLoadSave(CoopSave save)
 	{
 		try
 		{
@@ -3838,33 +4005,63 @@ public partial class CoopSession
 				CoopUI.Notify("游戏存档不存在或已损坏，无法继续", new Color(1f, 0.55f, 0.45f), 4f);
 				return;
 			}
-			List<object> list = new List<object>();
-			if (save.players != null)
-			{
-				for (int i = 0; i < save.players.Count; i++)
-				{
-					CoopSavePlayer coopSavePlayer = save.players[i];
-					if (coopSavePlayer != null && !coopSavePlayer.host)
-					{
-						list.Add(new { coopSavePlayer.id, coopSavePlayer.name, coopSavePlayer.san, coopSavePlayer.maxSan, coopSavePlayer.money, coopSavePlayer.cards, coopSavePlayer.playerJson });
-					}
-				}
-			}
+			var assigned = new Dictionary<PlayerState, CoopSavePlayer>();
+            foreach (var player in Players.Where(player => player.connected))
+            {
+                var seat = MatchSaveSeat(save, player);
+                if (seat == null || assigned.ContainsValue(seat) || player.androidSave && string.IsNullOrEmpty(seat.playerJson))
+                {
+                    CoopUI.Notify($"{player.name} 缺少匹配的存档席位，请使用原玩家档案和原昵称后重试", new Color(1f, .55f, .45f), 6f);
+                    return;
+                }
+                assigned.Add(player, seat);
+            }
+            bool profilesChanged = false;
+            foreach (var pair in assigned)
+            {
+                var player = pair.Key;
+                var seat = pair.Value;
+                var aliases = CoopPlayerProfile.Keys(seat.profileAliases, player.profileKeys);
+                string uuid = CoopPlayerProfile.Uuid(seat.profileId);
+                if (uuid.Length == 0) uuid = CoopPlayerProfile.Uuid(player.profileId);
+                if (uuid.Length != 0 && (save.playersByUuid == null || !save.playersByUuid.ContainsKey(uuid)))
+                {
+                    seat.profileId = uuid;
+                    save.SetPlayer(seat);
+                    profilesChanged = true;
+                }
+                if (aliases.Length != 0 && seat.profileAliases?.SequenceEqual(aliases) != true)
+                {
+                    seat.profileAliases = aliases;
+                    profilesChanged = true;
+                }
+            }
+            if (profilesChanged)
+            {
+                try { CoopSaveFile.Write(save); }
+                catch (Exception e) { Log.Error("save profile migration: " + e.Message); }
+            }
 			Seed = save.seed;
 			MapIndex = save.mapIndex;
 			bool hasSave = BroadcastSaveFile(save.gameJson);
-			Log.Info("resume coop save: seed=" + save.seed + " map=" + save.mapIndex + " guests=" + list.Count + " hasSave=" + hasSave);
+			Log.Info("resume coop save: seed=" + save.seed + " map=" + save.mapIndex + " players=" + assigned.Count + " hasSave=" + hasSave);
 			try
 			{
-				Envelope envelope = Env.Make("startRun", new
-				{
-					seed = save.seed,
-					mapIndex = save.mapIndex,
-					resume = true,
-					hasSave = hasSave,
-					players = list
-				});
-				Server?.Broadcast(envelope);
+                foreach (var pair in assigned)
+                {
+                    var player = pair.Key;
+                    var seat = pair.Value;
+                    if (player.host) continue;
+                    var peer = Server?.Peers.FirstOrDefault(link => link.Id == player.id);
+                    peer?.Send(Env.Make("startRun", new
+                    {
+                        seed = save.seed,
+                        mapIndex = save.mapIndex,
+                        resume = true,
+                        hasSave,
+                        players = new[] { new { id = player.id, player.name, seat.san, seat.maxSan, seat.money, seat.cards, seat.playerJson } }
+                    }));
+                }
 			}
 			catch (Exception ex2)
 			{
@@ -3881,6 +4078,8 @@ public partial class CoopSession
 			}
 			ResetRunLocal();
 			activeNamedSave = save;
+			TeamPlay.Reset(save.teamRelics);
+			if (TeamPlay.Rules != 0) TeamPlay.Sync();
 			RunActive = true;
 			RunStarting = true;
 			try
@@ -4227,7 +4426,7 @@ public partial class CoopSession
 		}
 		bool winner = Players.Any(p => p.connected && p.won && p.battleId == CurrentBattleId);
 		bool stillFighting = Players.Any(p => p.connected && !p.dead && !(p.won && p.battleId == CurrentBattleId));
-		if (winner && (CfgAutoWinAll && !LocalDead || !stillFighting))
+		if (winner && (LastBattleConfig == "boss_1" || CfgAutoWinAll && !LocalDead || !stillFighting))
 		{
 			_allWonSent = true;
 			Log.Info("battle complete: release rewards");
@@ -4743,6 +4942,7 @@ public partial class CoopSession
 		}
 		if (RunActive)
 		{
+			CheckVanillaEventRoute();
 			CheckVotesIfReady();
 		}
 	}
@@ -4903,6 +5103,9 @@ public partial class CoopSession
 				StartExecuteTurn();
 			}
 		}
+		if (IsClient && CfgSyncTurn && flag2 && !Executing && !LocalDead && !LocalWon && !Reconnecting &&
+			_authorizedThroughTurn >= LocalTurn && _executedTurns.Add(CurrentBattleId + ":" + LocalTurn))
+			ExecuteTurn(CurrentBattleId);
 	}
 
 	private void AdvanceWavesWithoutTurnSync()
@@ -4968,6 +5171,7 @@ public partial class CoopSession
 
 	private void CheckVotesIfReady()
 	{
+		if (SavingBeforeExit) return;
 		if (!RunActive)
 		{
 			return;
@@ -5165,8 +5369,13 @@ public partial class CoopSession
 			ver = CoopVersion.Value,
 			token = reconnectToken,
 			rejoin = true,
-			checkpointIdentity = CoopConfig.Current.checkpointIdentity,
+			checkpointIdentity = CoopConfig.Current.Profile.CompatibilityId(CoopConfig.Current.checkpointIdentity),
+			legacyNameMatch = CoopConfig.Current.Profile.CanClaimLegacyName,
+			profileId = CoopConfig.Current.Profile.Id,
+			profileAliases = CoopConfig.Current.Profile.Aliases,
 			coopHeartbeat = true,
+			lawnEventsV1 = CoopLawnEventBridge.Available,
+			vanillaRouteV1 = true, teamFeaturesV1 = true,
 			pirateSummons = true
 		}));
 		Log.Info(UsingP2p ? "P2P reconnect hello sent" : "reconnect hello sent");

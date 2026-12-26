@@ -87,6 +87,7 @@ internal static class CoopSession
 
     /// <summary>Lua event id the host landed on (travel.event); forced through DebugDisplayEventById.</summary>
     internal static string PendingEventId = "";
+    internal static VanillaEventRoute? EventRoute;
 
     internal static bool? PendingEventToStore;
 
@@ -183,6 +184,7 @@ internal static class CoopSession
             if (data?["cfg"] is JsonObject cfg)
             {
                 CoopBattleSpeed.ApplyRoom(cfg);
+                TeamPlay.Rules = cfg["teamRules"]?.GetValue<int>() ?? 0;
                 SyncHp = cfg["hp"]?.GetValue<bool>() ?? SyncHp;
                 SyncBuffs = cfg["buffs"]?.GetValue<bool>() ?? SyncBuffs;
                 SyncTurn = cfg["turn"]?.GetValue<bool>() ?? SyncTurn;
@@ -238,8 +240,24 @@ internal static class CoopSession
         return true;
     }
 
+    private static string?[]? _desktopSaveParts;
+
+    internal static void OnDesktopSavePart(JsonNode? payload)
+    {
+        if (payload is not JsonObject data || RunActive) return;
+        int seq = CoopHost.Read(data, "seq", -1);
+        int total = CoopHost.Read(data, "total", 0);
+        if (total <= 0 || total > (CoopCheckpointBackup.MaxNativeBytes + 11999) / 12000 || seq < 0 || seq >= total) return;
+        string part = CoopHost.Read(data, "data", "");
+        if (part.Length > 12000) return;
+        if (seq == 0) _desktopSaveParts = new string?[total];
+        if (_desktopSaveParts?.Length == total) _desktopSaveParts[seq] = part;
+    }
+
     internal static void OnStartRun(JsonNode? data)
     {
+        EventRoute = null;
+        TeamPlay.Reset();
         try
         {
             var seed = data?["seed"]?.GetValue<int>() ?? 0;
@@ -250,6 +268,17 @@ internal static class CoopSession
             {
                 if (data is JsonObject restore && restore["checkpoint"] != null)
                     checkpoint = CoopCheckpoint.TakeRestore(restore);
+                else if (_desktopSaveParts is { } parts && System.Array.TrueForAll(parts, part => part != null) &&
+                    data?["players"] is JsonArray seats)
+                {
+                    foreach (var seat in seats)
+                    {
+                        if (seat?["id"]?.GetValue<string>() != CoopRoster.SelfId) continue;
+                        checkpoint = CoopCheckpoint.RestoreDesktop(string.Concat(parts), seat["playerJson"]?.GetValue<string>(), seed, mapIndex);
+                        break;
+                    }
+                }
+                _desktopSaveParts = null;
                 if (checkpoint == null)
                 {
                     CoopUi.ShowNotice("本机缺少对应的联机检查点，无法续玩", 8f);
@@ -266,6 +295,7 @@ internal static class CoopSession
                 MapIndex = mapIndex;
 
             RunActive = seed != 0;
+            CoopLawnEventBridge.Reset();
             BattleId = BattleSeed = 0;
             LastLayer = LastNode = _lastInitBattle = -1;
             _lastTravelSerial = -1;
@@ -337,10 +367,13 @@ internal static class CoopSession
             var battleSeed = data?["battleSeed"]?.GetValue<int>() ?? 0;
             var travelSerial = data?["travelSerial"]?.GetValue<int>() ?? -1;
 
+            if (RunActive && seed == RunSeed)
+                TeamPlay.ResumeExchange(data?["completedTrade"]?.GetValue<string>());
             bool sameTravel = travelSerial >= 0 ? travelSerial == _lastTravelSerial :
                 mapIndex == MapIndex && layer == LastLayer && node == LastNode && battleId == BattleId;
             if (RunActive && seed == RunSeed && sameTravel)
             {
+                CoopLawnEventBridge.Restore(data?["event"]?.GetValue<string>(), battleId, battleSeed);
                 CoopPlugin.Logger.LogInfo($"[coop] resumed existing run battle={BattleId} turn={LocalTurn}");
                 return;
             }
@@ -445,6 +478,7 @@ internal static class CoopSession
                 return;
             CoopUi.ReleaseOverlayInput();
             _lastTravelSerial = travelSerial;
+            TeamPlay.Travel(battleId);
             BattleId = battleId;
             BattleSeed = battleSeed;
             if (mapIndex >= 0)
@@ -466,6 +500,8 @@ internal static class CoopSession
 
             PendingBattleConfig = data?["config"]?.GetValue<string>() ?? "";
             PendingEventId = data?["event"]?.GetValue<string>() ?? "";
+            EventRoute = PendingEventId == VanillaEventRoute.EventId && data?["vanillaRoute"]?.GetValue<bool>() == true
+                ? new VanillaEventRoute(BattleId) : null;
             PendingEventToStore = data?["toStore"]?.GetValue<bool>();
 
             CoopPlugin.Logger.LogInfo($"[coop] travel layer={layer} node={node} battle={BattleId} seed={BattleSeed} mapIndex={MapIndex}");
@@ -500,7 +536,7 @@ internal static class CoopSession
     /// </summary>
     internal static void RequestVote(int layer, int node)
     {
-        if (!RunActive)
+        if (!RunActive || TeamPlay.BlocksMap || EventRoute is { Applied: false })
             return;
 
         CoopPlugin.Logger.LogInfo($"[coop] vote {layer}/{node}");
@@ -509,6 +545,22 @@ internal static class CoopSession
             ["layer"] = layer,
             ["node"] = node,
         });
+    }
+
+    internal static bool VoteVanillaEventRoute(int choice)
+    {
+        if (!RunActive || EventRoute is not { Applying: false, Applied: false } route)
+            return false;
+        if (route.Result < 0 && CoopRuntime.Send(VanillaEventRoute.VoteMessage,
+            new JsonObject { ["battleId"] = route.BattleId, ["choice"] = choice }))
+            CoopUi.Toast("路标已投票，等待队友选择");
+        return true;
+    }
+
+    internal static void OnVanillaEventRouteResult(JsonNode? data)
+    {
+        if (RunActive && EventRoute is { } route && data?["battleId"]?.GetValue<int>() == route.BattleId)
+            route.ReceiveResult(data?["choice"]?.GetValue<int>() ?? -1);
     }
 
     internal static void OnTurnExecute(JsonNode? data)
@@ -543,10 +595,10 @@ internal static class CoopSession
 
     private static void QueueTurnExecution(int throughTurn)
     {
-        if (throughTurn < LocalTurn || LocalDead || LocalWon)
+        if (throughTurn < LocalTurn || LocalDead && CoopRuntime.Host == null || LocalWon)
             return;
         CoopUi.ReleaseOverlayInput();
-        CoopSpectator.Close();
+        if (!LocalDead) CoopSpectator.Close();
         _waitingExecute = false;
         _turnCancelPending = false;
         if (_pendingExecuteBattleId == 0)
@@ -567,8 +619,13 @@ internal static class CoopSession
                 data["turn"] is not JsonNode turnNode)
                 return;
 
+            if (data["resultsReleased"]?.GetValue<bool>() == true)
+            {
+                OnAllWon(data);
+                return;
+            }
             int hostTurn = turnNode.GetValue<int>();
-            QueueTurnExecution(Math.Max(hostTurn - 1, data["throughTurn"]?.GetValue<int>() ?? -1));
+            QueueTurnExecution(data["throughTurn"]?.GetValue<int>() ?? hostTurn - 1);
             if (_pendingExecuteBattleId == 0 && !Executing && hostTurn == LocalTurn && data["ready"] is JsonArray ready)
             {
                 TurnReadyPlayers.Clear();
@@ -577,9 +634,10 @@ internal static class CoopSession
                 foreach (var id in ready)
                     if (id is JsonValue value && value.TryGetValue<string>(out var playerId) && !string.IsNullOrEmpty(playerId))
                         TurnReadyPlayers.Add(playerId);
-                _waitingExecute = TurnReadyPlayers.Contains(CoopRoster.SelfId);
-                if (_waitingExecute)
+                bool readyNow = TurnReadyPlayers.Contains(CoopRoster.SelfId);
+                if (readyNow && !_waitingExecute)
                     _waitingSince = UnityEngine.Time.realtimeSinceStartup;
+                _waitingExecute = readyNow;
             }
         }
         catch (Exception e)
@@ -711,6 +769,11 @@ internal static class CoopSession
                 return;
             }
 
+            if (data["resultsReleased"]?.GetValue<bool>() == true)
+            {
+                OnAllWon(data);
+                return;
+            }
             OnTurnState(data);
             _resyncRequestedForBattle = true;
 
@@ -741,8 +804,10 @@ internal static class CoopSession
 
             CoopUi.ReleaseOverlayInput();
             CoopPaint.Reset();
+            CoopLawnEventBridge.Reset();
             _returningToMenu |= RunActive;
             RunActive = false;
+            TeamPlay.Reset();
             CoopBattleSpeed.Apply();
             InBattle = false;
             ReleaseDeathInput();
@@ -753,6 +818,7 @@ internal static class CoopSession
             _pendingRunLoad = _travelPending = false;
             _pendingResync = null;
             PendingBattleConfig = PendingEventId = LastBattleConfig = "";
+            EventRoute = null;
             PendingEventToStore = null;
             WaveSpawn.PrepareBattle();
             _waitingExecute = false;
@@ -903,6 +969,10 @@ internal static class CoopSession
 
         if (!RunActive)
             return;
+
+        TeamMenu.CheckSupport(InBattle && LocalDead);
+        if (TeamPlay.Rules != 0 && InBattle && !LocalDead && !LocalWon && !_waitingExecute && !Executing)
+            TeamPlay.ApplyBenefits(GameReadyForTurn());
 
         if (InBattle && !SyncTurn && CoopRuntime.Host == null && !LocalDead && !LocalWon && GameReadyForTurn())
         {

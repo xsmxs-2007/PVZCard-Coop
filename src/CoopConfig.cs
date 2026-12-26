@@ -151,6 +151,8 @@ public class CoopConfig
 		}
 	}
 
+	internal CoopPlayerProfile Profile => CoopPlayerProfile.Get(checkpointIdentity, name);
+
 	private static string PathFile => Path.Combine(Application.persistentDataPath, "coop_config.json");
 
 	public static void Load()

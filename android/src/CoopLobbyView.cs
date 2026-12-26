@@ -60,8 +60,9 @@ internal static partial class CoopUi
     {
         _browser = Rect("RoomBrowser", lobby, 26, 96, 1084, 548).gameObject;
         var parent = _browser.transform;
-        Heading("NicknameTitle", parent, "玩家昵称", 26, 2, 0, 146, 48);
-        _lobbyName = Field("Nickname", parent, 150, 0, 400, 48, () => BeginEdit(EditField.Name));
+        BuildProfileView(parent);
+        _roomBrowserControls = Rect("RoomBrowserControls", parent, 0, 0, 1084, 548).gameObject;
+        parent = _roomBrowserControls.transform;
         Btn("CreateRoom", parent, "创建房间", 850, 0, 234, 48,
             () => Toast(CoopPlugin.OpenHost() ? "房间已创建" : "无法开房，请检查端口或连接状态"));
         _nearbyTab = Btn("NearbyTab", parent, "附近房间", 0, 66, 538, 52, () => SetLobbyTab(false), BtnAlt)
@@ -153,6 +154,7 @@ internal static partial class CoopUi
         Btn("P2pRejoinAccept", _p2pRejoinControls.transform, "粘贴 P2P 邀请", 0, 0, 360, 45,
             () => CoopP2p.Accept(GUIUtility.systemCopyBuffer), BtnAlt);
         _p2pRejoinCopy = Btn("P2pRejoinCopy", _p2pRejoinControls.transform, "复制应答", 0, 53, 360, 45, CopyP2pCode, BtnAlt);
+        BuildTeamRules(_room.transform);
         Btn("Leave", _room.transform, "离开房间", 0, 497, 178, 54, RequestLeaveRoom, BtnAlt);
         _checkpoint = Btn("RoomCheckpoint", _room.transform, "保存本局", 610, 497, 228, 54,
             () => CoopRuntime.Host?.RequestCheckpoint(), BtnAlt);
@@ -187,6 +189,7 @@ internal static partial class CoopUi
 
         if (showRoom)
         {
+            RefreshTeamRules();
             _p2pHostControls!.SetActive(host != null);
             _p2pRejoinControls!.SetActive(!connected && CoopRuntime.Client?.UsesP2p == true);
             _p2pHostCopy!.transform.parent.gameObject.SetActive(CoopP2p.Code != null);
@@ -229,9 +232,9 @@ internal static partial class CoopUi
             return;
         }
 
+        if (RefreshProfileView()) return;
         SelectTab();
         _p2pGuestCopy!.transform.parent.gameObject.SetActive(CoopP2p.Code != null);
-        _lobbyName!.text = CoopInspection.SafeName(cfg.Name);
         _lobbyAddress!.text = string.IsNullOrWhiteSpace(cfg.Host) ? "输入房主地址" : CoopInspection.SafeName(cfg.Host);
         _lobbyPort!.text = cfg.Port.ToString();
         if (_showAddress)

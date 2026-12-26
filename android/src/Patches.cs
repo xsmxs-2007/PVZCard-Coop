@@ -394,7 +394,7 @@ internal static class MapNodeClickPatch
         {
             if (!CoopSession.RunActive)
                 return true;
-            if (!CoopRuntime.IsConnected || CoopPaint.BlocksMapClick)
+            if (!CoopRuntime.IsConnected || TeamMenu.Visible || CoopPaint.BlocksMapClick)
                 return false;
 
             var node = __instance.GetMapNode();
@@ -677,10 +677,20 @@ internal static class GameEventMgrForceEventPatch
     [HarmonyPrefix]
     private static bool Prefix(GameEventMgr __instance, int layerId, ref bool __result)
     {
-        if (!CoopSession.RunActive || string.IsNullOrEmpty(CoopSession.PendingEventId))
+        if (!CoopSession.RunActive)
             return true;
 
         var id = CoopSession.PendingEventId;
+        bool mayDraw = CoopRuntime.Host?.SupportsLawnEvents == true;
+        if (CoopMap.ApplyingTravel && (mayDraw || CoopLawnEventBridge.IsLawnEvent(id)) &&
+            CoopLawnEventBridge.TryOpen(__instance, id, mayDraw, CoopSession.BattleId, CoopSession.BattleSeed))
+        {
+            CoopSession.PendingEventId = "";
+            __result = true;
+            return false;
+        }
+        if (string.IsNullOrEmpty(id))
+            return true;
         CoopSession.PendingEventId = "";
 
         try
@@ -783,5 +793,17 @@ internal static class RunSeedManagerCreateRandomPatch
         catch
         {
         }
+    }
+}
+
+[HarmonyPatch(typeof(GameSceneManager), nameof(GameSceneManager.LoadScene), typeof(string), typeof(bool))]
+internal static class SaveBeforeMenuPatch
+{
+    private static bool Prefix(string __0, bool __1)
+    {
+        if (__0 != "Menu" || CoopRuntime.Host is not { Running: true } host || !CoopSession.RunActive)
+            return true;
+        host.RequestExit(() => GameSceneManager.LoadScene(__0, __1));
+        return false;
     }
 }

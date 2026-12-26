@@ -84,7 +84,21 @@ public static partial class CoopUI
                 if (Button(new Rect(card.x + 85, y, 70, 18), "遗物", Surface.Neutral, player.connected, 13))
                     RequestInspection(session, player, true);
                 var action = new Rect(card.x + 162, y, 70, 18);
-                if (spectating && player == localPlayer)
+                if (!session.InBattle && player == localPlayer && TeamPlay.Enabled(TeamPlay.Relics))
+                {
+                    bool vote = TeamPlay.State.voting;
+                    if (Button(action, vote ? "投票" : "团队遗物", vote ? Surface.Gold : Surface.Green, size: 13))
+                    {
+                        if (vote) TeamMenu.OpenVote();
+                        else TeamMenu.ShowRelics();
+                    }
+                }
+                else if (!session.InBattle && player != localPlayer && TeamPlay.Enabled(TeamPlay.Trade))
+                {
+                    if (Button(action, "交易", Surface.Green, player.connected && !TeamPlay.BlocksMap, 13))
+                        TeamPlay.Send("invite", player.id);
+                }
+                else if (spectating && player == localPlayer)
                 {
                     bool enabled = GUI.enabled;
                     GUI.enabled = canReturnFromSpectating;
@@ -94,9 +108,18 @@ public static partial class CoopUI
                     }
                     finally { GUI.enabled = enabled; }
                 }
-                else if (session.InBattle && session.LocalScene == SceneType.Battle && player != localPlayer &&
-                    Button(action, "观战", Surface.Green, CoopSpectator.CanWatch(session, player), 13))
-                    CoopSpectator.Open(session, player);
+                else if (session.InBattle && session.LocalScene == SceneType.Battle && player != localPlayer)
+                {
+                    bool watch = CoopSpectator.CanWatch(session, player);
+                    if (session.LocalDead && TeamPlay.Enabled(TeamPlay.Ghost))
+                    {
+                        action.width = 33;
+                        if (Button(new Rect(action.x + 36, y, 34, 18), "支援", Surface.Gold,
+                            player.connected && !player.dead && !player.won && player.inBattle, 12))
+                            TeamMenu.Support(player.id);
+                    }
+                    if (Button(action, "观战", Surface.Green, watch, 12)) CoopSpectator.Open(session, player);
+                }
             }
         }
         finally { GUI.matrix = previous; }
@@ -154,7 +177,8 @@ public static partial class CoopUI
             if (session.ReadyIds.Contains(player.id) || (player == session.LocalPlayer && session.LocalReady))
                 ready++;
         }
-        string status = session.LocalDead ? "已阵亡 · 等待队友过关后复活"
+        string status = session.LocalDead && TeamPlay.Enabled(TeamPlay.Ghost) ? $"幽灵能量 {TeamPlay.Energy}/6 · 点击队友支援"
+            : session.LocalDead ? "已阵亡 · 等待队友过关后复活"
             : session.LocalWon ? "等待全队结算"
             : session.Executing ? "僵尸回合"
             : session.CfgSyncTurn ? $"第 {session.LocalTurn + 1} 回合  ·  已结束 {ready}/{active}"

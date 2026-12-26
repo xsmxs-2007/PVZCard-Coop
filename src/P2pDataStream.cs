@@ -13,7 +13,9 @@ internal sealed class P2pDataStream : Stream
     private const int TransientQueueThreshold = 32 * 1024;
     private const int HandshakeTimeoutMs = 15_000;
     private const int ReceiveFallbackMs = 1_000;
+    private const int WriteStallMs = 4_000;
     private readonly object channelGate = new();
+    private readonly object writeGate = new();
     private readonly object readSignal = new();
     private readonly byte[] received = new byte[ChunkSize];
     private readonly ChannelCallback wakeReader;
@@ -91,29 +93,57 @@ internal sealed class P2pDataStream : Stream
 
     internal bool WriteFrame(byte[] buffer, int offset, int count, bool transient)
     {
-        lock (channelGate)
+        lock (writeGate)
         {
-            if (channel < 0 || !rtcIsOpen(channel)) throw new IOException("P2P 数据通道已关闭");
-            int queued = rtcGetBufferedAmount(channel);
-            if (transient && (queued >= TransientQueueThreshold || queued > MaxQueuedBytes - count))
-                return false;
-            if (queued > MaxQueuedBytes - count)
-                throw new IOException("P2P 发送队列超限");
-            var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            try
+            int started = Environment.TickCount;
+            while (true)
             {
-                while (count > 0)
+                lock (channelGate)
                 {
-                    int length = Math.Min(ChunkSize, count);
-                    if (rtcSendMessage(channel, IntPtr.Add(pinned.AddrOfPinnedObject(), offset), length) < 0)
-                        throw new IOException("P2P 数据通道发送失败");
-                    offset += length;
-                    count -= length;
+                    if (channel < 0 || !rtcIsOpen(channel)) throw new IOException("P2P 数据通道已关闭");
+                    int queued = rtcGetBufferedAmount(channel);
+                    if (queued < 0) throw new IOException("无法读取 P2P 发送缓冲区");
+                    if (transient && (queued >= TransientQueueThreshold || count > MaxQueuedBytes - queued))
+                        return false;
+                    if (count <= MaxQueuedBytes - queued)
+                    {
+                        SendChunks(buffer, offset, count);
+                        return true;
+                    }
                 }
+                if (unchecked(Environment.TickCount - started) >= WriteStallMs)
+                    throw new IOException("P2P 发送队列等待超时");
+                Thread.Sleep(20);
             }
-            finally { pinned.Free(); }
-            return true;
         }
+    }
+
+    private void SendChunks(byte[] buffer, int offset, int count)
+    {
+        var pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+        try
+        {
+            while (count > 0)
+            {
+                int length = Math.Min(ChunkSize, count);
+                if (rtcSendMessage(channel, IntPtr.Add(pinned.AddrOfPinnedObject(), offset), length) < 0)
+                    throw new IOException("P2P 数据通道发送失败");
+                offset += length;
+                count -= length;
+            }
+        }
+        finally { pinned.Free(); }
+    }
+
+    internal void Drain()
+    {
+        int started = Environment.TickCount;
+        do
+        {
+            lock (channelGate)
+                if (channel < 0 || !rtcIsOpen(channel) || rtcGetBufferedAmount(channel) <= 0) return;
+            Thread.Sleep(20);
+        } while (unchecked(Environment.TickCount - started) < 1_000);
     }
 
     protected override void Dispose(bool disposing)

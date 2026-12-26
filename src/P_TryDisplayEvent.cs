@@ -8,24 +8,34 @@ namespace PVZCard.Coop;
 [HarmonyPatch(typeof(GameEventMgr), "TryDisplayRandomEventFromLua")]
 internal static class P_TryDisplayEvent
 {
-	private static bool Prefix(GameEventMgr __instance, int layerId)
+	private static bool Prefix(GameEventMgr __instance, int layerId, ref bool __result)
 	{
 		CoopSession i = CoopSession.I;
-		if (!i.RunActive || !i.IsClient)
+		if (!i.RunActive)
 		{
 			return true;
 		}
 		string pendingEventId = i.PendingEventId;
-		if (string.IsNullOrEmpty(pendingEventId))
+		if (i.ApplyingMapTravel &&
+			(i.SupportsLawnEvents || CoopLawnEventBridge.IsLawnEvent(pendingEventId)) &&
+			CoopLawnEventBridge.TryOpen(__instance, pendingEventId, i.SupportsLawnEvents, i.CurrentBattleId, i.CurrentBattleSeed))
+		{
+			i.PendingEventId = null;
+			__result = true;
+			return false;
+		}
+		if (!i.IsClient || string.IsNullOrEmpty(pendingEventId))
 		{
 			return true;
 		}
 		i.PendingEventId = null;
 		try
 		{
-			Log.Info("forced event " + pendingEventId + " ok=" + __instance.DebugDisplayEventById(pendingEventId, layerId));
-			MarkShown(__instance, pendingEventId);
-			return false;
+			__result = __instance.DebugDisplayEventById(pendingEventId, layerId);
+			Log.Info("forced event " + pendingEventId + " ok=" + __result);
+			if (__result)
+				MarkShown(__instance, pendingEventId);
+			return !__result;
 		}
 		catch (Exception ex)
 		{

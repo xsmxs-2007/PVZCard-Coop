@@ -162,6 +162,14 @@ internal static class CoopInspection
         reply["id"] = CoopRoster.SelfId;
         reply["name"] = CoopPlugin.Settings.Name;
         reply["to"] = recipient;
+        if (request["saveRequest"] is JsonValue value && value.TryGetValue<string>(out var saveId) &&
+            CoopCheckpoint.ValidId(saveId))
+        {
+            var player = CoopCheckpoint.CapturePlayer(saveId);
+            if (player == null) return;
+            reply["saveRequest"] = saveId;
+            reply["playerJson"] = player;
+        }
         if (CoopRuntime.Send("deckData", reply))
             CoopDiag.Line("inspect", $"replied to={recipient} relicsOnly={relicsOnly}");
     }

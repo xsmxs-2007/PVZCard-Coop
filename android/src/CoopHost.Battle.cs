@@ -237,7 +237,7 @@ internal sealed partial class CoopHost
                     recipe.Add(new JsonObject { ["col"] = card.col, ["type"] = (int)card.type });
         var wave = new JsonObject { ["turn"] = turn, ["cards"] = recipe };
         _pirateSummons.Add(turn, wave);
-        string frame = Encode("pirateSummons", new JsonObject
+        var frame = Encode("pirateSummons", new JsonObject
         {
             ["battleId"] = _battle,
             ["waves"] = new JsonArray(wave.DeepClone()),
@@ -277,7 +277,7 @@ internal sealed partial class CoopHost
 
     private void SendToMobileGuests(string type, JsonObject payload)
     {
-        string frame = Encode(type, payload);
+        var frame = Encode(type, payload);
         foreach (var member in _members)
             if (member.MobileWaves)
                 member.Peer?.Send(frame);

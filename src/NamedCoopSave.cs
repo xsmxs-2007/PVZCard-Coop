@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Game;
+using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 
@@ -11,6 +12,8 @@ public partial class CoopSession
 {
     private CoopSave activeNamedSave;
     private bool saveQueued;
+    internal bool TeamSaving => saveQueued || SavingBeforeExit;
+    internal void TeamChanged() => autoSaveTravel = -1;
     private string saveRequest;
     private int saveTravelSerial;
     private int autoSaveTravel = -1;
@@ -18,10 +21,36 @@ public partial class CoopSession
     private readonly HashSet<string> waitingSavePlayers = new();
     private readonly Dictionary<string, string> savedPlayerJson = new();
 
+    private System.Action afterExitSave;
+    private float exitSaveDeadline;
+    private bool applyingSavedExit;
+    internal bool SavingBeforeExit => afterExitSave != null;
+
+    internal bool DeferHostExit(System.Action exit)
+    {
+        if (afterExitSave != null) return true;
+        if (applyingSavedExit || !CanCaptureNamedSave()) return false;
+        afterExitSave = exit;
+        exitSaveDeadline = Time.realtimeSinceStartup + 7f;
+        if (!saveQueued) RequestSave();
+        return true;
+    }
+
+    private void TickSavedExit()
+    {
+        if (afterExitSave == null || saveQueued && Time.realtimeSinceStartup < exitSaveDeadline) return;
+        var exit = afterExitSave;
+        afterExitSave = null;
+        applyingSavedExit = true;
+        try { exit(); }
+        finally { applyingSavedExit = false; }
+    }
+
     internal string ActiveSaveName => activeNamedSave?.name;
 
     private void ClearNamedSave()
     {
+        afterExitSave = null;
         activeNamedSave = null;
         saveQueued = false;
         autoSaveTravel = -1;
@@ -61,9 +90,21 @@ public partial class CoopSession
 
     private bool CanCaptureNamedSave() =>
         IsHost && RunActive && !RunStarting && !InBattle && !LocalDead && !LocalBusy && !LocalEventOpen &&
+        !TeamPlay.BlocksMap && vanillaEventRoute is not { Applied: false } &&
         SceneSwitcher.Instance is { IsSwitching: false, CurrentSceneType: SceneType.OverWorld } &&
         Players.All(player => player.host || !player.connected ||
             (player.scene == (int)SceneType.OverWorld && !player.busy && !player.eventOpen));
+
+    private bool SaveBeforeTravel()
+    {
+        if (!CanCaptureNamedSave()) return false;
+        if (saveQueued) return true;
+        if (!CoopConfig.Current.autoSave || activeNamedSave == null ||
+            autoSaveTravel == TravelSerial || Players.Any(player => !player.connected)) return false;
+        autoSaveTravel = TravelSerial;
+        saveQueued = true;
+        return true;
+    }
 
     private void TickNamedSave()
     {
@@ -122,7 +163,7 @@ public partial class CoopSession
         string request = data?.Value<string>("saveRequest");
         if (saveRequest != null && data?.Value<string>("to") == CoopConfig.Current.id && data.Value<bool?>("relicsOnly") != true &&
             (request == null || request == saveRequest) && waitingSavePlayers.Contains(peer.Id) &&
-            data["cards"] is JArray cards)
+            data["cards"] is JArray cards && !string.IsNullOrWhiteSpace(data.Value<string>("playerJson")))
         {
             CacheDeck(peer.Id, peer.Name, cards.ToObject<List<string>>());
             savedPlayerJson[peer.Id] = data.Value<string>("playerJson");
@@ -131,4 +172,12 @@ public partial class CoopSession
         }
         return request != null;
     }
+}
+
+
+[HarmonyPatch(typeof(GameSceneManager), nameof(GameSceneManager.LoadScene), typeof(string), typeof(bool))]
+internal static class P_SaveBeforeMenu
+{
+    private static bool Prefix(string __0, bool __1) =>
+        __0 != "Menu" || !CoopSession.I.DeferHostExit(() => GameSceneManager.LoadScene(__0, __1));
 }

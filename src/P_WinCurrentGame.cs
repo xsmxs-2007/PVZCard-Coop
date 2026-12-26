@@ -39,12 +39,12 @@ internal static class P_WinCurrentGame
 		return true;
 	}
 
-	private static void Postfix()
+	private static void Postfix(bool __runOriginal)
 	{
 		try
 		{
 			CoopSession i = CoopSession.I;
-			if (!i.PendingWin)
+			if (__runOriginal && !i.PendingWin)
 			{
 				i.OnLocalWin();
 			}

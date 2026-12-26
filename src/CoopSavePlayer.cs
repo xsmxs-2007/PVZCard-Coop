@@ -8,6 +8,9 @@ public class CoopSavePlayer
 
 	public string name;
 
+	public string profileId;
+	public string[] profileAliases;
+
 	public bool host;
 
 	public bool connected;

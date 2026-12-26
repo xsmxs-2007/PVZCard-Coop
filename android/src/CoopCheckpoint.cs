@@ -25,7 +25,7 @@ internal static class CoopCheckpoint
         }
     }
 
-    private const string Prefix = "saveName.coop.checkpoint.";
+    private static string ProfileSlot(string id) => CoopPlugin.Settings.Profile.CheckpointSlot(id);
     internal static string? NativeSlot { get; private set; }
     private static SaveData? _stagedLocal;
 
@@ -52,7 +52,7 @@ internal static class CoopCheckpoint
             return false;
         try
         {
-            NativeSlot = Prefix + id;
+            NativeSlot = ProfileSlot(id);
             rogue.saveManager.SaveCurrent(rogue, new Il2CppSystem.Nullable<SceneType>(SceneType.OverWorld),
                 null, new Il2CppSystem.Nullable<int>(), new Il2CppSystem.Nullable<bool>());
         }
@@ -72,7 +72,20 @@ internal static class CoopCheckpoint
     {
         if (!ValidId(id))
             return null;
-        try { return Validate(SaveUtils.Load<SaveData>(Prefix + id), point); }
+        try
+        {
+            string slot = ProfileSlot(id);
+            if (SaveUtils.Exists(slot))
+                return Validate(SaveUtils.Load<SaveData>(slot), point);
+            if (!CoopPlugin.Settings.Profile.OwnsLegacySaves) return null;
+
+            string legacy = CoopPlayerProfile.CheckpointPrefix + id;
+            var save = Validate(SaveUtils.Load<SaveData>(legacy), point);
+            if (save == null) return null;
+            try { File.Copy(SaveUtils.GetFilePath(legacy), SaveUtils.GetFilePath(slot)); }
+            catch (IOException e) { CoopPlugin.Logger.LogWarning($"[coop] checkpoint migration: {e.Message}"); }
+            return save;
+        }
         catch (Exception e)
         {
             CoopPlugin.Logger.LogWarning($"[coop] checkpoint read failed: {e.Message}");
@@ -83,6 +96,84 @@ internal static class CoopCheckpoint
     private static SaveData? Validate(SaveData? save, Point point) =>
         save?.mapSaveData is { } map && save.currentSceneType == SceneType.OverWorld &&
         save.playerData is { Health: > 0 } && FromMap(point.Seed, map.MapIndex, map) == point ? save : null;
+
+    internal static string? ReadSnapshot(string id)
+    {
+        if (!ValidId(id)) return null;
+        try
+        {
+            return CoopCheckpointBackup.Read(SaveUtils.GetFilePath(ProfileSlot(id)));
+        }
+        catch (Exception e)
+        {
+            CoopPlugin.Logger.LogWarning($"[coop] checkpoint snapshot read: {e.Message}");
+            return null;
+        }
+    }
+
+    private static SaveData? ReadTransfer(string raw, Func<SaveData, bool> validate, string? checkpoint = null)
+    {
+        if (raw.Length == 0 || raw.Length > CoopCheckpointBackup.MaxNativeBytes) return null;
+        string slot = "coop.transfer." + Guid.NewGuid().ToString("N");
+        string temp = SaveUtils.GetFilePath(slot);
+        try
+        {
+            File.WriteAllText(temp, raw);
+            var save = SaveUtils.Load<SaveData>(slot);
+            if (save == null || !validate(save)) return null;
+            if (checkpoint != null)
+                File.Move(temp, SaveUtils.GetFilePath(ProfileSlot(checkpoint)), true);
+            return save;
+        }
+        catch (Exception e)
+        {
+            CoopPlugin.Logger.LogWarning($"[coop] checkpoint transfer failed: {e.Message}");
+            return null;
+        }
+        finally
+        {
+            try { File.Delete(temp); }
+            catch (Exception e) { CoopPlugin.Logger.LogWarning($"[coop] could not remove checkpoint transfer: {e.Message}"); }
+        }
+    }
+
+    internal static string? CapturePlayer(string id)
+    {
+        if (CurrentPoint() is not { } point || !Capture(id, point)) return null;
+        try
+        {
+            string path = SaveUtils.GetFilePath(ProfileSlot(id));
+            if (new FileInfo(path).Length > CoopCheckpointBackup.MaxNativeBytes) return null;
+            return JsonNode.Parse(File.ReadAllText(path))?["playerData"]?.ToJsonString();
+        }
+        finally { SaveUtils.Delete(ProfileSlot(id)); }
+    }
+
+    internal static SaveData? RestoreDesktop(string? raw, string? playerJson, int seed, int mapIndex)
+    {
+        if (raw == null || playerJson == null || raw.Length > CoopCheckpointBackup.MaxNativeBytes || playerJson.Length > CoopCheckpointBackup.MaxPayload)
+            return null;
+        if (JsonNode.Parse(raw) is not JsonObject root || JsonNode.Parse(playerJson) is not JsonObject player) return null;
+        root["playerData"] = player;
+        return ReadTransfer(root.ToJsonString(), save => save.mapSaveData is { } map &&
+            save.currentSceneType == SceneType.OverWorld && save.playerData is { Health: > 0 } &&
+            map.MapIndex == mapIndex && map.seed == CoopSeed.MapSeed(seed, mapIndex));
+    }
+
+    internal static SaveData? RestoreBackup(string id, Point point, string payload)
+    {
+        if (!ValidId(id)) return null;
+        try
+        {
+            var raw = CoopCheckpointBackup.Decode(payload);
+            return raw == null ? null : ReadTransfer(raw, save => Validate(save, point) != null, id);
+        }
+        catch (Exception e)
+        {
+            CoopPlugin.Logger.LogWarning($"[coop] invalid checkpoint backup: {e.Message}");
+            return null;
+        }
+    }
 
     internal static SaveData? TakeRestore(JsonObject data)
     {
@@ -100,8 +191,14 @@ internal static class CoopCheckpoint
         string id = CoopHost.Read(data, "checkpoint", "");
         if (!ValidId(id))
             return;
-        bool ok = restoring ? !CoopSession.RunActive && Load(id, point) != null : Capture(id, point);
-        CoopRuntime.Send(restoring ? "checkpointCheckAck" : "checkpointAck", new JsonObject { ["checkpoint"] = id, ["ok"] = ok });
+        bool ok = restoring
+            ? !CoopSession.RunActive && (Load(id, point) != null ||
+                data["backup"] is JsonValue value && value.TryGetValue<string>(out var raw) &&
+                RestoreBackup(id, point, raw) != null)
+            : Capture(id, point);
+        var reply = new JsonObject { ["checkpoint"] = id, ["ok"] = ok };
+        if (ok && !restoring && ReadSnapshot(id) is { } snapshot) reply["snapshot"] = snapshot;
+        CoopRuntime.Send(restoring ? "checkpointCheckAck" : "checkpointAck", reply);
         if (!restoring)
             CoopUi.ShowNotice(ok ? "本机进度已写入联机检查点" : "本机保存失败，请返回地图后重试", 4f);
         else if (!ok)

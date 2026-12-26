@@ -56,7 +56,7 @@ public static class CoopSaveFile
 
     private static void AddSlot(List<Slot> slots, CoopSave save, string id)
     {
-        if (save?.players?.Count > 0 && !string.IsNullOrWhiteSpace(save.gameJson))
+        if (CanRead(save))
             slots.Add(new Slot { Id = id, Name = save.name, SavedAt = save.savedAt });
     }
 
@@ -64,9 +64,21 @@ public static class CoopSaveFile
     {
         if (!ValidId(id)) return null;
         var save = ReadFile(SlotPath(id)) ?? (id == LegacySlot ? ReadLegacy() : null);
-        if (save?.players?.Count is not > 0 || string.IsNullOrWhiteSpace(save.gameJson)) return null;
+        if (!CanRead(save)) return null;
         save.slotId = id;
         return save;
+    }
+
+    private static bool CanRead(CoopSave save)
+    {
+        if (save == null || string.IsNullOrWhiteSpace(save.gameJson)) return false;
+        var owner = save.PlayerRecords.FirstOrDefault(player => player.host);
+        if (owner == null) return false;
+        var profile = CoopConfig.Current.Profile;
+        if (string.IsNullOrEmpty(owner.profileId) && (owner.profileAliases?.Length ?? 0) == 0)
+            return profile.OwnsLegacySaves;
+        var keys = CoopPlayerProfile.Keys(new[] { profile.Id }, profile.Aliases);
+        return keys.Contains(owner.profileId) || owner.profileAliases?.Any(keys.Contains) == true;
     }
 
     private static CoopSave ReadLegacy()
@@ -91,7 +103,18 @@ public static class CoopSaveFile
 
     private static CoopSave ReadFile(string path)
     {
-        try { return File.Exists(path) ? JsonConvert.DeserializeObject<CoopSave>(File.ReadAllText(path)) : null; }
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var save = JsonConvert.DeserializeObject<CoopSave>(File.ReadAllText(path));
+            if (save?.playersByUuid != null)
+                foreach (var pair in save.playersByUuid)
+                {
+                    if (CoopPlayerProfile.Uuid(pair.Key) != pair.Key || pair.Value == null) return null;
+                    pair.Value.profileId = pair.Key;
+                }
+            return save;
+        }
         catch (Exception ex)
         {
             Log.Error("read coop save: " + ex.Message);

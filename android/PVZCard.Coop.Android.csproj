@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>PVZCard.Coop.Android</AssemblyName>
     <RootNamespace>PVZCard.Coop.Android</RootNamespace>
-    <Version>0.12.21</Version>
+    <Version>0.12.28</Version>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDependencyFile>false</GenerateDependencyFile>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -18,12 +18,19 @@
 
   <ItemGroup>
     <Compile Include="src\**\*.cs" />
+    <Compile Include="..\src\Team*.cs" Link="Team\%(Filename).cs" />
     <Compile Include="..\src\P2pNative.cs" Link="Transport\P2pNative.cs" />
     <Compile Include="..\src\P2pConnection.cs" Link="Transport\P2pConnection.cs" />
     <Compile Include="..\src\P2pDataStream.cs" Link="Transport\P2pDataStream.cs" />
+    <Compile Include="..\src\CoopFrameChannel.cs" Link="Transport\CoopFrameChannel.cs" />
+    <Compile Include="..\src\CoopMessagePump.cs" Link="Transport\CoopMessagePump.cs" />
+    <Compile Include="..\src\CoopCheckpointBackup.cs" Link="CoopCheckpointBackup.cs" />
+    <Compile Include="..\src\CoopPlayerProfile.cs" Link="CoopPlayerProfile.cs" />
     <Compile Include="..\src\CoopSurvivorMusic.cs" Link="CoopSurvivorMusic.cs" />
     <Compile Include="..\src\DownedHostBattlePatch.cs" Link="DownedHostBattlePatch.cs" />
     <Compile Include="..\src\SpectatorCardInspection.cs" Link="SpectatorCardInspection.cs" />
+    <Compile Include="..\src\CoopLawnEventBridge.cs" Link="CoopLawnEventBridge.cs" />
+    <Compile Include="..\src\VanillaEventRoute.cs" Link="VanillaEventRoute.cs" />
     <EmbeddedResource Include="$(AndroidNativeLibrary)" LogicalName="PVZCard.Coop.Android.libdatachannel.so"
         Condition="'$(AndroidNativeLibrary)' != ''" />
   </ItemGroup>

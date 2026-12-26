@@ -17,7 +17,7 @@ namespace PVZCard.Coop.Android;
 public sealed class CoopPlugin : BasePlugin
 {
     public const string Guid = "pvzcard.coop.android";
-    public const string VersionString = "0.12.21";
+    public const string VersionString = "0.12.28";
 
     internal static ManualLogSource Logger { get; private set; } = null!;
 
@@ -150,10 +150,9 @@ public sealed class CoopPlugin : BasePlugin
         CoopRuntime.Host = null;
         host?.Dispose();
         var client = CoopRuntime.Client;
-        bool notifiedHost = client?.Send("leave", new JsonObject()) == true;
         CoopRuntime.Client = null;
-        client?.Stop();
-        CoopP2p.Reset();
+        bool notifiedHost = client?.StopAfterLeave(client.UsesP2p ? CoopP2p.DetachClient() : null) == true;
+        CoopP2p.Reset(drainHosted: host != null);
         CoopRuntime.ClearReconnectDelay();
         Settings.ConnectOnStartup = false;
         Settings.Save();

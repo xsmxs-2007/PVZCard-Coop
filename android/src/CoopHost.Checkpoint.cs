@@ -13,7 +13,8 @@ namespace PVZCard.Coop.Android;
 internal sealed partial class CoopHost
 {
     internal const int MaxSaveNameLength = 32;
-    internal sealed record Checkpoint(string Id, CoopCheckpoint.Point Point, string[] Members);
+    internal sealed record Checkpoint(string Id, CoopCheckpoint.Point Point, string[] Members,
+        Dictionary<string, string>? Backups = null, Dictionary<string, string[]>? Aliases = null, int[]? TeamRelics = null);
     internal sealed record SavedSlot(string SlotId, string Name, DateTimeOffset SavedAt, Checkpoint Save);
     private sealed record PendingSave(SavedSlot Slot, HashSet<string> Waiting, float Expires, SaveData? Restore = null);
 
@@ -23,10 +24,51 @@ internal sealed partial class CoopHost
     private (string Slot, CoopCheckpoint.Point Point)? _lastAutoSave;
     private float _autoSaveAt = -1f;
     private PendingSave? _saving;
+    private Action? _afterExitSave;
+    private float _exitSaveDeadline;
 
-    private string LegacyCheckpointPath => Path.Combine(SaveUtils.SaveRootPath,
-        $"coop-room-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_owner.Identity)))[..16]}.json");
-    private string CheckpointDirectory => Path.ChangeExtension(LegacyCheckpointPath, ".slots");
+    internal void RequestExit(Action exit)
+    {
+        if (_afterExitSave != null) return;
+        if (!Running || !_members.All(member => member.Connected && IsOnMap(member)) ||
+            CoopCheckpoint.CurrentPoint() == null || _activeSlot == null)
+        {
+            EndRunForMenu();
+            exit();
+            return;
+        }
+        _afterExitSave = exit;
+        _exitSaveDeadline = Time.realtimeSinceStartup + 10f;
+        if (!SaveQueued) RequestCheckpoint();
+    }
+
+    private void TickExit(float now)
+    {
+        if (_afterExitSave == null || SaveQueued && now < _exitSaveDeadline) return;
+        var exit = _afterExitSave;
+        _afterExitSave = null;
+        EndRunForMenu();
+        exit();
+    }
+
+    private void EndRunForMenu()
+    {
+        if (!Running) return;
+        _saving = null;
+        _saveQueued = false;
+        _seed = _battle = _turn = 0;
+        _travel = null;
+        _activeSlot = null;
+        ResetBattle();
+        foreach (var member in _members) member.Ready = member.Host;
+        Broadcast("runOver", new JsonObject { ["reason"] = "host_left" }, true);
+        _members.RemoveAll(member => !member.Connected);
+        PublishRoom();
+    }
+
+    private static string CheckpointPath(string identity) => Path.Combine(SaveUtils.SaveRootPath,
+        $"coop-room-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16]}.json");
+    private string CheckpointDirectory => Path.ChangeExtension(CheckpointPath(_owner.Identity), ".slots");
     private bool CheckpointBusy => _saving != null;
     internal IReadOnlyList<SavedSlot> SavedSlots => _checkpoints;
     internal string? ActiveSaveName => _activeSlot?.Name;
@@ -37,23 +79,29 @@ internal sealed partial class CoopHost
 
     private bool ValidCheckpoint(Checkpoint? save) =>
         save is { Point: not null, Members.Length: > 0 and <= MaxPlayers } &&
-        CoopCheckpoint.ValidId(save.Id) && save.Members.Contains(_owner.Identity);
+        CoopCheckpoint.ValidId(save.Id) && save.Members.Any(key => MatchesKey(save, _owner, key));
 
     private void ReadCheckpoints()
     {
         try
         {
-            if (Directory.Exists(CheckpointDirectory))
-                foreach (string path in Directory.EnumerateFiles(CheckpointDirectory, "*.json"))
-                {
-                    string id = Path.GetFileNameWithoutExtension(path);
-                    if (CoopCheckpoint.ValidId(id) && ReadSave<SavedSlot>(path) is { } slot &&
-                        slot.SlotId == id && ValidSaveName(slot.Name) && ValidCheckpoint(slot.Save))
-                        _checkpoints.Add(slot);
-                }
-            if (File.Exists(LegacyCheckpointPath) && ReadSave<Checkpoint>(LegacyCheckpointPath) is { } legacy &&
-                ValidCheckpoint(legacy) && !_checkpoints.Any(slot => slot.SlotId == legacy.Id))
-                _checkpoints.Add(new SavedSlot(legacy.Id, "旧联机存档", File.GetLastWriteTimeUtc(LegacyCheckpointPath), legacy));
+            foreach (string identity in _owner.ProfileKeys)
+            {
+                string legacyPath = CheckpointPath(identity);
+                string directory = Path.ChangeExtension(legacyPath, ".slots");
+                if (Directory.Exists(directory))
+                    foreach (string path in Directory.EnumerateFiles(directory, "*.json"))
+                    {
+                        string id = Path.GetFileNameWithoutExtension(path);
+                        if (CoopCheckpoint.ValidId(id) && ReadSave<SavedSlot>(path) is { } slot &&
+                            slot.SlotId == id && ValidSaveName(slot.Name) && ValidCheckpoint(slot.Save) &&
+                            !_checkpoints.Any(previous => previous.SlotId == slot.SlotId))
+                            _checkpoints.Add(slot);
+                    }
+                if (File.Exists(legacyPath) && ReadSave<Checkpoint>(legacyPath) is { } legacy &&
+                    ValidCheckpoint(legacy) && !_checkpoints.Any(slot => slot.SlotId == legacy.Id))
+                    _checkpoints.Add(new SavedSlot(legacy.Id, "旧联机存档", File.GetLastWriteTimeUtc(legacyPath), legacy));
+            }
             SortCheckpoints();
         }
         catch (Exception e)
@@ -98,6 +146,14 @@ internal sealed partial class CoopHost
         CoopPlugin.Logger.LogInfo($"[coop] named checkpoint requested mapReady={onMap}");
     }
 
+    private bool SaveBeforeTravel()
+    {
+        if (!_config.AutoSave || _activeSlot is not { } slot || _members.Any(member => !member.Connected) ||
+            CoopCheckpoint.CurrentPoint() is not { } point || _lastAutoSave == (slot.Id, point)) return false;
+        _saveQueued = true;
+        return true;
+    }
+
     private void TickCheckpoint(float now)
     {
         if (_saving is { } pending)
@@ -109,7 +165,7 @@ internal sealed partial class CoopHost
             return;
         }
         if (!Running || !CoopSession.RunActive || _activeSlot is not { } slot ||
-            !Connected.All(IsOnMap) || CoopCheckpoint.CurrentPoint() is not { } point)
+            !_members.All(member => member.Connected && IsOnMap(member)) || CoopCheckpoint.CurrentPoint() is not { } point)
         {
             _autoSaveAt = -1f;
             return;
@@ -131,12 +187,15 @@ internal sealed partial class CoopHost
             CoopUi.ShowNotice("在线队员需要更新联机插件后才能保存", 6f);
             return;
         }
-        var save = new Checkpoint(Guid.NewGuid().ToString("N"), point, MemberKeys(team));
+        var save = new Checkpoint(Guid.NewGuid().ToString("N"), point, MemberKeys(team), new Dictionary<string, string>(),
+            team.ToDictionary(member => member.Identity, member => member.ProfileKeys), TeamPlay.SavedRelics);
         if (!CoopCheckpoint.Capture(save.Id, point))
         {
             CoopUi.ShowNotice("手机房主写入检查点失败", 6f);
             return;
         }
+        if (CoopCheckpoint.ReadSnapshot(save.Id) is { } hostSnapshot)
+            save.Backups![_owner.Identity] = hostSnapshot;
         var named = new SavedSlot(slot.Id, slot.Name, DateTimeOffset.UtcNow, save);
         var pendingSave = new PendingSave(named, GuestIds(team), now + 8);
         _saving = pendingSave;
@@ -163,6 +222,9 @@ internal sealed partial class CoopHost
                 CancelCheckpoint(restoring ? $"{member.Name} 的联机检查点不可用" : $"{member.Name} 未能保存，请重试");
             return;
         }
+        if (!restoring && pending.Slot.Save.Backups is { } backups &&
+            Read(data, "snapshot", "") is { Length: > 0 and <= CoopCheckpointBackup.MaxPayload } snapshot)
+            backups[member.Identity] = snapshot;
         if (pending.Waiting.Count == 0)
             FinishCheckpoint(pending);
     }
@@ -174,7 +236,7 @@ internal sealed partial class CoopHost
         var save = slot.Save;
         if (pending.Restore is { } native)
         {
-            if (!RoomReady || !save.Members.SequenceEqual(MemberKeys(Connected)))
+            if (!RoomReady || !TryMatchMembers(save, out _))
             {
                 CoopUi.ShowNotice("队员状态已变动，请重新点继续游戏", 6f);
                 return;
@@ -183,6 +245,8 @@ internal sealed partial class CoopHost
             var restore = save.Point.Encode(save.Id);
             restore["resume"] = true;
             BeginRun(save.Point.Seed, restore, native);
+            TeamPlay.Reset(save.TeamRelics);
+            if (TeamPlay.Rules != 0) TeamPlay.Sync();
             return;
         }
         if (!StillAtCheckpoint(save))
@@ -223,8 +287,30 @@ internal sealed partial class CoopHost
         _saveQueued = true;
     }
 
-    internal bool CanResume(SavedSlot slot) =>
-        RoomReady && slot.Save.Members.SequenceEqual(MemberKeys(Connected));
+    private bool TryMatchMembers(Checkpoint save, out Dictionary<Member, string> seats)
+    {
+        seats = new();
+        var available = new HashSet<string>(save.Members, StringComparer.Ordinal);
+        var team = Connected.ToArray();
+        if (available.Count != team.Length) return false;
+        foreach (var member in team)
+            if (available.Remove(member.Identity)) seats.Add(member, member.Identity);
+        foreach (var member in team)
+        {
+            if (seats.ContainsKey(member)) continue;
+            var candidates = available.Where(key => MatchesKey(save, member, key)).ToArray();
+            if (candidates.Length != 1) return false;
+            available.Remove(candidates[0]);
+            seats.Add(member, candidates[0]);
+        }
+        return true;
+    }
+
+    private static bool MatchesKey(Checkpoint save, Member member, string key) =>
+        member.ProfileKeys.Contains(key) ||
+        save.Aliases != null && save.Aliases.TryGetValue(key, out var aliases) && aliases.Any(member.ProfileKeys.Contains);
+
+    internal bool CanResume(SavedSlot slot) => RoomReady && TryMatchMembers(slot.Save, out _);
 
     internal void ResumeCheckpoint(string slotId)
     {
@@ -234,7 +320,10 @@ internal sealed partial class CoopHost
             return;
         }
         var save = selected.Save;
+        if (!TryMatchMembers(save, out var seats)) return;
         var native = CoopCheckpoint.Load(save.Id, save.Point);
+        if (native == null && save.Backups != null && save.Backups.TryGetValue(seats[_owner], out string? backup))
+            native = CoopCheckpoint.RestoreBackup(save.Id, save.Point, backup);
         if (native == null)
         {
             CoopUi.Toast("本机联机检查点不存在或已损坏");
@@ -246,7 +335,14 @@ internal sealed partial class CoopHost
             FinishCheckpoint(pending);
         else
         {
-            Broadcast("checkpointCheck", save.Point.Encode(save.Id), false);
+            foreach (var pair in seats)
+            {
+                if (pair.Key.Host) continue;
+                var request = save.Point.Encode(save.Id);
+                if (save.Backups != null && save.Backups.TryGetValue(pair.Value, out string? snapshot))
+                    request["backup"] = snapshot;
+                Deliver(pair.Key, "checkpointCheck", request);
+            }
             CoopUi.Toast("正在核对原队员的检查点");
         }
     }

@@ -10,7 +10,6 @@ public static partial class CoopUI
 {
     private enum LobbyTab { Nearby, Address, P2p }
 
-    private static string playerName;
     private static string directIP;
     private static string directPort = "47778";
     private static Vector2 roomScroll;
@@ -41,14 +40,19 @@ public static partial class CoopUI
         {
             GUI.enabled = original && !showConfirmation && !session.Reconnecting && !session.RunOverVisible;
             bool browsing = session.Mode == CoopMode.None;
-            var window = Lobby.Draw(Centered(848, 520), browsing ? "联机大厅" : Short(session.RoomName ?? "联机房间", 21),
+            var window = Lobby.Draw(Centered(848, browsing ? 520 : 570), browsing ? "联机大厅" : Short(session.RoomName ?? "联机房间", 21),
                 848, 848, false, out _);
             if (Button(new Rect(window.xMax - 55, window.y + 15, 36, 34), "×", size: 22)) LobbyOpen = false;
 
             var content = new Rect(window.x + 26, window.y + 72, window.width - 52, 360);
             var footer = new Rect(content.x, window.yMax - 66, content.width, 45);
             if (browsing) DrawBrowser(session, content, footer);
-            else DrawRoom(session, content, footer);
+            else
+            {
+                DrawTeamRules(session, content);
+                content.y += 50;
+                DrawRoom(session, content, footer);
+            }
         }
         finally { GUI.enabled = original; }
         if (showConfirmation) DrawConfirmation(session);
@@ -57,8 +61,7 @@ public static partial class CoopUI
     private static void DrawBrowser(CoopSession session, Rect area, Rect footer)
     {
         bool canJoin = SceneSwitcher.Instance == null || SceneSwitcher.Instance.CurrentSceneType == SceneType.Start;
-        Label(new Rect(area.x, area.y, 130, 38), "玩家昵称", 22, bold: true);
-        playerName = Field(new Rect(area.x + 133, area.y, 315, 38), playerName, 16);
+        if (DrawActiveProfile(area, footer)) return;
 
         float tabY = area.y + 59, tabWidth = (area.width - 16) / 3;
         DrawLobbyTab(new Rect(area.x, tabY, tabWidth, 43), "附近房间", LobbyTab.Nearby);
@@ -167,8 +170,8 @@ public static partial class CoopUI
 
     private static void RememberName()
     {
-        var name = string.IsNullOrWhiteSpace(playerName) ? "玩家" : playerName.Trim();
-        CoopConfig.Current.name = name;
+        var config = CoopConfig.Current;
+        if (!config.fromCommandLine) config.name = config.Profile.Name;
         CoopConfig.Save();
     }
 
@@ -385,7 +388,7 @@ public static partial class CoopUI
             confirmLeave = false;
             if (leaving)
             {
-                session.LeaveRoom();
+                if (!session.DeferHostExit(session.LeaveRoom)) session.LeaveRoom();
                 session.Discovery.StartListener();
             }
             else session.ConfirmPendingLoad();

@@ -134,6 +134,7 @@ internal static class CoopMap
                 return false;
             }
 
+            CoopLawnEventBridge.Advance(CoopSession.BattleId, CoopSession.BattleSeed);
             node.Layer.Visit(node);
             ApplyingTravel = true;
             try
@@ -143,6 +144,11 @@ internal static class CoopMap
             finally
             {
                 ApplyingTravel = false;
+            }
+            if (CoopSession.EventRoute is { } route && route.BattleId == CoopSession.BattleId)
+            {
+                route.TravelApplied = true;
+                route.ApplyResult();
             }
             CoopPlugin.Logger.LogInfo($"[coop] applied travel {layerPos}/{nodeIndex} type={node.nodeType}");
             return true;

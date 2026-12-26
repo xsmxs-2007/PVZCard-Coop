@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Net.Sockets;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using BepInEx;
@@ -9,8 +8,7 @@ using BepInEx;
 namespace PVZCard.Coop.Android;
 
 /// <summary>
-/// Minimal client-side session: connect, hello/welcome handshake, keep the link alive,
-/// log every inbound message. Game hooks (turns, shared HP, map) are layered on top later.
+/// Manages transport sessions and reconnect identity without touching Unity game state.
 /// </summary>
 public sealed class CoopClient
 {
@@ -27,24 +25,29 @@ public sealed class CoopClient
     private readonly Thread _thread;
     private readonly Stream? _p2p;
     private volatile bool _stop;
-    private FrameChannel? _channel;
+    private volatile CoopFrameChannel? _channel;
+    private volatile CoopFrameChannel? _lastSession;
+    private volatile bool _draining;
     private volatile bool _connected;
     private volatile bool _connecting;
 
-    public bool Connected => _connected && !_stop;
-    internal bool Connecting => _connecting && !_stop;
+    public bool Connected => _connected && !_stop && !_draining;
+    internal bool Connecting => _connecting && !_stop && !_draining;
     internal bool UsesP2p => _p2p != null;
 
     public CoopClient(CoopConfig cfg) : this(cfg, null) { }
 
+    private readonly CoopPlayerProfile _profile;
+
     internal CoopClient(CoopConfig cfg, CoopClient? previous, Stream? p2p = null)
     {
         _cfg = cfg;
+        _profile = cfg.Profile;
         _p2p = p2p;
         _host = p2p != null ? "P2P" : cfg.Host;
         _port = p2p != null ? 0 : cfg.Port;
-        _name = cfg.Name;
-        if (previous != null && Volatile.Read(ref previous._seat) is { } seat && seat.Port == _port &&
+        _name = _profile.Name;
+        if (previous != null && previous._profile.Id == _profile.Id && Volatile.Read(ref previous._seat) is { } seat && seat.Port == _port &&
             string.Equals(seat.Host, _host, StringComparison.OrdinalIgnoreCase))
             _seat = seat;
         _thread = new Thread(Run) { IsBackground = true, Name = "pvzcoop-net" };
@@ -59,11 +62,26 @@ public sealed class CoopClient
         _p2p?.Dispose();
     }
 
+    internal bool StopAfterLeave(Action? completed)
+    {
+        var channel = _channel;
+        _draining = true;
+        if (channel != null && _connected && !_stop &&
+            channel.Finish(Encode("leave", new JsonObject()), completed))
+            return true;
+
+        Stop();
+        completed?.Invoke();
+        return false;
+    }
+
+    internal bool IsSession(CoopFrameChannel channel) => ReferenceEquals(_lastSession, channel);
+
     private void Run()
     {
         WriteStatus("idle", "thread started");
 
-        while (!_stop)
+        while (!_stop && !_draining)
         {
             if (string.IsNullOrWhiteSpace(_host))
             {
@@ -85,7 +103,8 @@ public sealed class CoopClient
                     if (!tcp.ConnectAsync(_host, _port).Wait(ConnectTimeoutMs))
                         throw new TimeoutException("connect timeout");
                 }
-                using var channel = _p2p == null ? new FrameChannel(tcp!) : new FrameChannel(_p2p);
+                using var channel = _p2p == null ? new CoopFrameChannel(tcp!) : new CoopFrameChannel(_p2p);
+                _lastSession = channel;
                 _channel = channel;
                 if (_stop)
                     return;
@@ -93,7 +112,7 @@ public sealed class CoopClient
             }
             catch (Exception e)
             {
-                if (!_stop)
+                if (!_stop && !_draining)
                 {
                     CoopPlugin.Logger.LogWarning($"[coop] session error: {e.GetType().Name}: {e.Message}");
                     WriteStatus("disconnected", e.Message);
@@ -107,7 +126,7 @@ public sealed class CoopClient
                 try { tcp?.Dispose(); } catch { /* ignore */ }
             }
 
-            if (_stop || _p2p != null || !_cfg.AutoReconnect)
+            if (_stop || _draining || _p2p != null || !_cfg.AutoReconnect)
                 break;
 
             Thread.Sleep(_cfg.ReconnectDelayMs);
@@ -127,22 +146,21 @@ public sealed class CoopClient
     public bool Send(string type, JsonObject data)
     {
         var channel = _channel;
-        if (channel == null || !_connected || _stop)
+        if (channel == null || !Connected)
             return false;
 
         try
         {
-            return SendRaw(channel, type, data);
+            return SendFrame(channel, type, data);
         }
         catch (Exception e)
         {
             CoopPlugin.Logger.LogWarning($"[coop] send {type} failed: {e.Message}");
-            channel.Dispose();
             return false;
         }
     }
 
-    private void Session(FrameChannel channel)
+    private void Session(CoopFrameChannel channel)
     {
         var seat = Volatile.Read(ref _seat);
         var hello = new JsonObject
@@ -152,13 +170,20 @@ public sealed class CoopClient
             ["rejoin"] = seat != null,
             ["ver"] = string.IsNullOrWhiteSpace(_cfg.Ver) ? ProtocolVersion : _cfg.Ver,
             ["mobileWaves"] = _cfg.FollowHostWaves,
-            ["checkpointIdentity"] = _cfg.PlayerId,
+            ["checkpointIdentity"] = _profile.CompatibilityId(_cfg.PlayerId),
+            ["legacyNameMatch"] = _profile.CanClaimLegacyName,
+            ["profileId"] = _profile.Id,
+            ["profileAliases"] = new JsonArray(Array.ConvertAll(_profile.Aliases, key => (JsonNode?)JsonValue.Create(key))),
+            ["androidSave"] = true,
             ["coopHeartbeat"] = true,
+            ["lawnEventsV1"] = CoopLawnEventBridge.Available,
+            ["vanillaRouteV1"] = true,
+            ["teamFeaturesV1"] = true,
         };
         if (seat != null)
             hello["token"] = seat.Token;
 
-        SendRaw(channel, "hello", hello);
+        SendFrame(channel, "hello", hello);
         CoopPlugin.Logger.LogInfo($"[coop] -> hello name={_name} rejoin={seat != null} ver={hello["ver"]}");
 
         while (!_stop)
@@ -166,16 +191,16 @@ public sealed class CoopClient
             var json = channel.ReadFrame();
             if (json == null)
             {
-                CoopPlugin.Logger.LogWarning("[coop] remote closed the connection");
+                if (!_draining) CoopPlugin.Logger.LogWarning("[coop] remote closed the connection");
                 return;
             }
 
-            if (!_stop)
-                Handle(json, seat);
+            if (!_stop && !_draining)
+                Handle(channel, json, seat);
         }
     }
 
-    private void Handle(string json, Seat? reconnectingSeat)
+    private void Handle(CoopFrameChannel channel, string json, Seat? reconnectingSeat)
     {
         string type;
         JsonNode? data = null;
@@ -203,7 +228,7 @@ public sealed class CoopClient
                     var ver = data?["ver"]?.GetValue<string>();
                     var players = data?["players"] as JsonArray;
 
-                    _channel?.CompleteP2pHandshake();
+                    channel.CompleteHandshake();
                     _connected = true;
                     _connecting = false;
                     CoopPlugin.Logger.LogInfo($"[coop] <- welcome selfId={selfId} room={room} hostVer={ver ?? "(none)"} players={players?.Count ?? 0}");
@@ -225,13 +250,6 @@ public sealed class CoopClient
                 CoopPlugin.Logger.LogInfo("[coop] room seat expired");
                 break;
 
-            case "room":
-                {
-                    var players = data?["players"] as JsonArray;
-                    CoopPlugin.Logger.LogInfo($"[coop] <- room players={players?.Count ?? 0}");
-                    break;
-                }
-
             case "notice":
                 {
                     var text = data?["text"]?.GetValue<string>() ?? json;
@@ -239,41 +257,17 @@ public sealed class CoopClient
                     break;
                 }
 
-            case "turnState":
-            case "turnExecute":
-            case "scene":
-            case "battleEntered":
-                CoopPlugin.Logger.LogInfo($"[coop] <- {type}: {Truncate(json, 200)}");
-                break;
-
-            case "runOver":
-                CoopPlugin.Logger.LogInfo($"[coop] run over: {Truncate(json, 200)}");
-                break;
-
-            case "watchState":
-                break;
-
-            default:
-                CoopPlugin.Logger.LogInfo($"[coop] <- {type} ({json.Length} B): {Truncate(json, 160)}");
-                break;
         }
 
-        // Hand everything to the game bridge; it hops to the Unity main thread itself.
-        CoopRuntime.OnMessage(this, type, data);
+        CoopRuntime.OnMessage(this, channel, type, data, json.Length);
     }
 
-    private static bool SendRaw(FrameChannel channel, string type, JsonObject data)
-    {
-        var envelope = new JsonObject
-        {
-            ["t"] = type,
-            ["d"] = data,
-        };
-        return channel.WriteFrame(envelope.ToJsonString(new JsonSerializerOptions { WriteIndented = false }),
-            transient: type == "watchState");
-    }
+    private static CoopFrame Encode(string type, JsonObject data) => CoopFrame.Encode(
+        new JsonObject { ["t"] = type, ["d"] = data }.ToJsonString());
 
-    private static string Truncate(string s, int max) => s.Length <= max ? s : s.Substring(0, max) + "...";
+    private static bool SendFrame(CoopFrameChannel channel, string type, JsonObject data) =>
+        channel.Send(Encode(type, data), CoopMessagePump.IsReplaceableSnapshot(type, data["description"] is JsonObject)
+            ? CoopMessagePump.SnapshotRoute(null, CoopHost.Read(data, "to", "")) : null);
 
     private void WriteStatus(string state, string detail)
     {

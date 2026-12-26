@@ -160,13 +160,21 @@ internal static class CoopP2p
         Status = "";
     }
 
-    internal static void Reset()
+    internal static Action? DetachClient()
+    {
+        var detached = _client;
+        _client = null;
+        return detached == null ? null : new Action(detached.Dispose);
+    }
+
+    internal static void Reset(bool drainHosted = false)
     {
         Cancel();
         _client?.Dispose();
         _client = null;
         foreach (var connection in Hosted)
-            connection.Dispose();
+            if (drainHosted) connection.DisposeAfterDrain();
+            else connection.Dispose();
         Hosted.Clear();
     }
 

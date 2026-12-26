@@ -117,7 +117,8 @@ internal static partial class CoopSpectator
     private static void Send(CoopSession session, Envelope message)
     {
         if (session.IsHost) Route(session, message, CoopConfig.Current.id);
-        else if (message.t == "watchState") session.Link?.SendSpectatorState(message);
+        else if (CoopMessagePump.IsReplaceableSnapshot(message.t, message.d?["description"] is Newtonsoft.Json.Linq.JObject))
+            session.Link?.SendSpectatorState(message);
         else session.Link?.Send(message);
     }
 
@@ -136,7 +137,8 @@ internal static partial class CoopSpectator
             return;
         }
         var peer = session.Server?.Peers.FirstOrDefault(candidate => candidate.Id == target);
-        if (message.t == "watchState") peer?.SendSpectatorState(message);
+        if (CoopMessagePump.IsReplaceableSnapshot(message.t, message.d?["description"] is Newtonsoft.Json.Linq.JObject))
+            peer?.SendSpectatorState(message);
         else peer?.Send(message);
     }
 

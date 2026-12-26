@@ -3,100 +3,53 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
-using System.Threading;
 using System.Threading.Tasks;
 
 namespace PVZCard.Coop.Android;
 
 internal sealed class CoopLanServer : IDisposable
 {
-    internal sealed class Peer(FrameChannel channel) : IDisposable
+    internal sealed class Peer(CoopFrameChannel channel) : IDisposable
     {
-        private readonly FrameChannel _channel = channel;
-        private readonly BlockingCollection<(string Frame, bool Transient)> _outbox = new(64);
-        private const int MaxPending = 24;
-        private readonly SemaphoreSlim _pending = new(MaxPending);
-        private int _closed;
+        internal bool Closed => channel.IsClosed;
+        internal bool Finishing => channel.Finishing;
+        internal void Accepted() => channel.CompleteHandshake();
 
-        internal bool Closed => Volatile.Read(ref _closed) != 0;
-        internal bool Finishing => _outbox.IsAddingCompleted;
-        internal void Accepted() => _channel.AllowIdle();
+        internal void Send(CoopFrame frame, string? snapshotRoute = null) => channel.Send(frame, snapshotRoute);
 
-        internal void Send(string frame, bool spectatorState = false)
+        internal void Finish(CoopFrame? finalFrame = null)
         {
-            if (Closed)
-                return;
-            bool transient = spectatorState && _channel.UsesP2p;
-            if (transient && _outbox.Count != 0)
-                return;
-            try
-            {
-                if (!_outbox.TryAdd((frame, transient)) && !transient)
-                    Dispose();
-            }
-            catch (InvalidOperationException)
-            {
-                // The connection is already closing.
-            }
+            if (!channel.Finish(finalFrame)) Dispose();
         }
-
-        internal void Finish() => _outbox.CompleteAdding();
 
         internal void Read(Action<Peer, string, JsonNode?> receive)
         {
-            _ = Task.Run(Write);
             try
             {
-                while (!Closed && _channel.ReadFrame() is { } frame)
+                while (!Closed && channel.ReadFrame() is { } frame)
                 {
                     if (JsonNode.Parse(frame) is not JsonObject message ||
                         message["t"] is not JsonValue kind || !kind.TryGetValue<string>(out var type))
                         break;
-                    if (_channel.UsesP2p && type == "watchState" && _pending.CurrentCount <= MaxPending - 4)
-                        continue;
-                    if (!_pending.Wait(0))
-                        break;
-                    MainThreadPump.Post(() =>
+                    var data = message["d"];
+                    if (CoopMessagePump.IsReplaceableSnapshot(type, data is JsonObject snapshot && snapshot["description"] is JsonObject))
                     {
-                        try { receive(this, type, message["d"]); }
-                        finally { _pending.Release(); }
-                    });
+                        string? target = data is JsonObject payload ? CoopHost.Read(payload, "to", "") : null;
+                        MainThreadPump.PostSnapshot(this, CoopMessagePump.SnapshotRoute(null, target),
+                            () => receive(this, type, data), frame.Length);
+                    }
+                    else if (!MainThreadPump.Dispatch(channel, frame.Length, () => receive(this, type, data)))
+                        break;
                 }
             }
             catch (Exception e) when (e is System.IO.IOException or ObjectDisposedException or System.Text.Json.JsonException)
             {
                 // The peer disconnected or sent an invalid frame.
             }
-            finally
-            {
-                Dispose();
-            }
+            finally { Dispose(); }
         }
 
-        private void Write()
-        {
-            try
-            {
-                foreach (var (frame, transient) in _outbox.GetConsumingEnumerable())
-                    _channel.WriteFrame(frame, transient);
-            }
-            catch (Exception e) when (e is System.IO.IOException or ObjectDisposedException)
-            {
-                // The reader or the room owner closed the connection.
-            }
-            finally
-            {
-                Dispose();
-            }
-        }
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _closed, 1) != 0)
-                return;
-            _outbox.CompleteAdding();
-            _channel.Dispose();
-        }
+        public void Dispose() => channel.Dispose();
     }
 
     private readonly TcpListener _listener;
@@ -141,7 +94,7 @@ internal sealed class CoopLanServer : IDisposable
             try
             {
                 var socket = await _listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                Attach(new FrameChannel(socket, 15_000));
+                Attach(new CoopFrameChannel(socket));
             }
             catch (Exception e) when (e is SocketException or ObjectDisposedException or InvalidOperationException)
             {
@@ -152,7 +105,7 @@ internal sealed class CoopLanServer : IDisposable
         }
     }
 
-    internal void Attach(FrameChannel channel)
+    internal void Attach(CoopFrameChannel channel)
     {
         if (_disposed || _connections.Count >= 12)
         {

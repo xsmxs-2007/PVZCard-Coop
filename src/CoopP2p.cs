@@ -166,6 +166,13 @@ internal static class CoopP2p
         Status = null;
     }
 
+    internal static Action DetachClient()
+    {
+        var detached = client;
+        client = null;
+        return detached == null ? null : new Action(detached.Dispose);
+    }
+
     internal static void Reset()
     {
         Cancel();

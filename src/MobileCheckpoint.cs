@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Game;
 using Game.Scene.OverWorld;
 using HarmonyLib;
@@ -8,7 +9,7 @@ namespace PVZCard.Coop;
 
 public partial class CoopSession
 {
-    private const string CheckpointPrefix = "saveName.coop.checkpoint.";
+    private static string ProfileCheckpointSlot(string id) => CoopConfig.Current.Profile.CheckpointSlot(id);
     internal static string MobileSaveSlot { get; private set; }
     internal bool MobileRoom { get; private set; }
     internal bool MobilePirateSummons { get; private set; }
@@ -31,6 +32,11 @@ public partial class CoopSession
             bool found = false;
             try { found = ReadMobileSave(data, id) != null; }
             catch (Exception e) { Log.Error("mobile checkpoint check: " + e.Message); }
+            if (!found)
+            {
+                try { found = RecoverMobileSave(data, id); }
+                catch (Exception e) { Log.Error("mobile checkpoint recovery: " + e.Message); }
+            }
             SendToHost(Env.Make("checkpointCheckAck", new { checkpoint = id, ok = found }));
             if (!found)
                 CoopUI.Notify("本机联机检查点不存在或已损坏");
@@ -48,7 +54,7 @@ public partial class CoopSession
             try
             {
                 ForceSave = true;
-                MobileSaveSlot = CheckpointPrefix + id;
+                MobileSaveSlot = ProfileCheckpointSlot(id);
                 manager.SaveCurrent(rogue);
                 saved = ReadMobileSave(data, id) != null;
             }
@@ -59,18 +65,64 @@ public partial class CoopSession
                 ForceSave = forced;
             }
         }
-        SendToHost(Env.Make("checkpointAck", new { checkpoint = id, ok = saved }));
+        string snapshot = null;
+        if (saved)
+        {
+            try
+            {
+                var path = MobileCheckpointPath(ProfileCheckpointSlot(id));
+                snapshot = CoopCheckpointBackup.Read(path);
+            }
+            catch (Exception e) { Log.Error("mobile checkpoint backup: " + e.Message); }
+        }
+        SendToHost(Env.Make("checkpointAck", new { checkpoint = id, ok = saved, snapshot }));
         CoopUI.Notify(saved ? "本机进度已写入联机检查点" : "本机保存失败，请回到地图后重试");
         Log.Info("mobile checkpoint written=" + saved);
     }
 
+    private static string MobileCheckpointPath(string slot) =>
+        Path.Combine(UnityEngine.Application.persistentDataPath, "Saves", slot + ".json");
+
+    private static bool RecoverMobileSave(JToken data, string id)
+    {
+        var raw = CoopCheckpointBackup.Decode(data.Value<string>("backup"));
+        if (raw == null) return false;
+        var save = CoopSaveFile.ReadGame(raw);
+        if (!ValidMobileSave(data, save)) return false;
+        string path = MobileCheckpointPath(ProfileCheckpointSlot(id));
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string temp = path + ".restore";
+        try
+        {
+            File.WriteAllText(temp, raw);
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+            return true;
+        }
+        finally { File.Delete(temp); }
+    }
+
     private static SaveData ReadMobileSave(JToken data, string id)
     {
-        var save = SaveUtils.Load<SaveData>(CheckpointPrefix + id);
-        int seed = data.Value<int>("seed");
-        return save?.mapSaveData is { } map && save.currentSceneType == SceneType.OverWorld &&
-            save.playerData is { Health: > 0 } && ReadMobilePoint(data, seed, map, map.MapIndex) ? save : null;
+        string slot = ProfileCheckpointSlot(id);
+        if (File.Exists(MobileCheckpointPath(slot)))
+        {
+            var scoped = SaveUtils.Load<SaveData>(slot);
+            return ValidMobileSave(data, scoped) ? scoped : null;
+        }
+        if (!CoopConfig.Current.Profile.OwnsLegacySaves) return null;
+
+        string legacy = CoopPlayerProfile.CheckpointPrefix + id;
+        var save = SaveUtils.Load<SaveData>(legacy);
+        if (!ValidMobileSave(data, save)) return null;
+        try { File.Copy(MobileCheckpointPath(legacy), MobileCheckpointPath(slot)); }
+        catch (IOException e) { Log.Error("mobile checkpoint migration: " + e.Message); }
+        return save;
     }
+
+    private static bool ValidMobileSave(JToken data, SaveData save) =>
+        save?.mapSaveData is { } map && save.currentSceneType == SceneType.OverWorld &&
+        save.playerData is { Health: > 0 } && ReadMobilePoint(data, data.Value<int>("seed"), map, map.MapIndex);
 
     private void RestoreMobileCheckpoint(JToken data)
     {

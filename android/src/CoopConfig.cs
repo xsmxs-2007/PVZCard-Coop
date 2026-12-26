@@ -84,6 +84,8 @@ public sealed class CoopConfig
     /// <summary>Global multiplier for overlay font sizes (A-/A+ buttons write this).</summary>
     public float UiFontScale { get; set; } = 1.0f;
 
+    internal CoopPlayerProfile Profile => CoopPlayerProfile.Get(PlayerId, Name);
+
     public static string FilePath => Path.Combine(Paths.ConfigPath, "pvzcard.coop.android.json");
 
     private static readonly JsonSerializerOptions JsonOpts = new()

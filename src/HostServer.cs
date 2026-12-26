@@ -181,6 +181,11 @@ public class HostServer
 				peer.Close();
 				return peer;
 			}
+			if (_peers.Count >= 12)
+			{
+				peer.Close();
+				return peer;
+			}
 			_peers.Add(peer);
 		}
 		Log.Info("peer connected from " + address);
@@ -192,23 +197,20 @@ public class HostServer
 
 	public void Broadcast(Envelope envelope)
 	{
-		string json = envelope.ToJson();
-		foreach (Peer peer in Peers)
-		{
-			peer.Send(json);
-		}
+		BroadcastExcept(null, envelope);
 	}
 
 	public void BroadcastExcept(Peer except, Envelope envelope)
 	{
-		string json = envelope.ToJson();
-		foreach (Peer peer in Peers)
+		CoopFrame frame;
+		try { frame = CoopFrame.Encode(envelope.ToJson()); }
+		catch (InvalidDataException error)
 		{
-			if (peer != except)
-			{
-				peer.Send(json);
-			}
+			Log.Error("broadcast: " + error.Message);
+			return;
 		}
+		foreach (Peer peer in Peers)
+			if (peer != except && !string.IsNullOrEmpty(peer.Id)) peer.Send(frame);
 	}
 
 	public void Stop()

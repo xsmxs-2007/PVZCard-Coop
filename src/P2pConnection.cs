@@ -6,6 +6,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using static PVZCard.Coop.P2pNative;
 
 namespace PVZCard.Coop;
@@ -152,6 +153,19 @@ internal sealed class P2pConnection : IDisposable
         if (text.Contains(" typ srflx")) return "srflx";
         if (text.Contains(" typ prflx")) return "prflx";
         return text.Contains(" typ host") ? "host" : "ICE";
+    }
+
+    internal void DisposeAfterDrain()
+    {
+        if (!HasOpenStream) { Dispose(); return; }
+        var stream = attached!;
+        _ = Task.Run(async () =>
+        {
+            int started = Environment.TickCount;
+            while (stream.CanRead && unchecked(Environment.TickCount - started) < 6_000)
+                await Task.Delay(25).ConfigureAwait(false);
+            Dispose();
+        });
     }
 
     public void Dispose()

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Text.Json.Nodes;
 using System.Threading;
 
@@ -11,18 +10,6 @@ namespace PVZCard.Coop.Android;
 /// </summary>
 internal static class CoopRuntime
 {
-    /// <summary>
-    /// Every message is applied on Unity's main thread. Touching IL2CPP objects (or calling
-    /// LoadScene / Switch) from the socket thread crashes the process natively — 0.7.4 died on
-    /// `resume` because StartLocalRun ran off-thread. The queue is drained by CoopTicker.Update.
-    /// Kept as a set only so the whitelist stays greppable; anything not listed still goes through
-    /// the pump (defaulting to main thread).
-    /// </summary>
-    private static readonly HashSet<string> MainThreadTypes = new()
-    {
-        "resume", "startRun", "turnExecute", "allWon", "someoneWon", "runOver", "travel", "scene",
-    };
-
     internal static CoopClient? Client;
     internal static CoopHost? Host;
     internal static ICoopGameBridge? Bridge;
@@ -66,30 +53,36 @@ internal static class CoopRuntime
     {
         if (Host is { } host)
         {
-            MainThreadPump.Post(() =>
+            void Apply()
             {
                 if (ReferenceEquals(Host, host))
                     host.OnLocalMessage(type, data);
-            });
+            }
+            if (CoopMessagePump.IsReplaceableSnapshot(type, data is JsonObject snapshot && snapshot["description"] is JsonObject))
+                MainThreadPump.PostSnapshot(host, CoopMessagePump.SnapshotRoute(null, CoopHost.Read(data, "to", "")), Apply);
+            else
+                MainThreadPump.Post(Apply);
             return true;
         }
         return Client?.Send(type, data) == true;
     }
 
-    internal static void OnMessage(CoopClient source, string type, JsonNode? data)
+    internal static void OnMessage(CoopClient source, CoopFrameChannel session, string type, JsonNode? data, int characters)
     {
         var bridge = Bridge;
         if (bridge == null)
             return; // game hooks disabled: the network layer already logged the frame
 
-        // Default to the main thread for every message type: Unity/IL2CPP calls must not happen on
-        // the socket thread, and a new message type must not silently become an off-thread crash.
-        _ = MainThreadTypes;
-        MainThreadPump.Post(() =>
+        void Apply()
         {
-            if (ReferenceEquals(Client, source))
+            if (ReferenceEquals(Client, source) && source.IsSession(session))
                 bridge.OnMessage(type, data);
-        });
+        }
+        if (CoopMessagePump.IsReplaceableSnapshot(type, data is JsonObject snapshot && snapshot["description"] is JsonObject))
+            MainThreadPump.PostSnapshot(session,
+                CoopMessagePump.SnapshotRoute(data is JsonObject payload ? CoopHost.Read(payload, "from", "") : null, null), Apply, characters);
+        else
+            MainThreadPump.Dispatch(session, characters, Apply);
     }
 }
 

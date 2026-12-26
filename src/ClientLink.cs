@@ -101,6 +101,16 @@ public class ClientLink
 	internal void Attach(Stream stream) => Attach(new Peer(stream));
 	internal void CompleteHandshake() => _peer?.CompleteHandshake();
 
+	internal void Dispatch(CoopMessagePump pump, int characters, Action apply) => _peer?.Dispatch(pump, characters, apply);
+
+	internal void Finish(Envelope envelope, Action complete = null)
+	{
+		var peer = _peer;
+		_peer = null;
+		if (peer == null) complete?.Invoke();
+		else peer.Finish(envelope, complete);
+	}
+
 	private void Attach(Peer peer)
 	{
 		_peer = peer;

@@ -21,7 +21,7 @@ internal static partial class CoopUi
 
     private sealed record TeamRow(Image Background, Image Swatch, GameObject Marker, TextMeshProUGUI Name,
         TextMeshProUGUI Status, TextMeshProUGUI San, TextMeshProUGUI Money, TextMeshProUGUI Deck, TextMeshProUGUI Relics,
-        TextMeshProUGUI Watch);
+        TextMeshProUGUI Watch, TextMeshProUGUI Support);
 
     private static bool NativeModalOpen => CoopInspection.IsOpen ||
         SingletonBasePanel<SettingPanel>.TryGetInstance(out var settings) && settings.IsVisible ||
@@ -32,7 +32,7 @@ internal static partial class CoopUi
         !LeaveConfirmOpen && !CoopSpectator.Visible &&
         SceneSwitcher.Instance is { IsSwitching: false, CurrentSceneType: SceneType.Battle or SceneType.OverWorld };
 
-    internal static bool MapAnnotationsVisible => CanShowField &&
+    internal static bool MapAnnotationsVisible => CanShowField && !TeamMenu.Visible &&
         SceneSwitcher.Instance is { IsSwitching: false, CurrentSceneType: SceneType.OverWorld };
 
     private static void BuildTeamPanel()
@@ -64,7 +64,12 @@ internal static partial class CoopUi
             var relics = Btn("Relics", row.transform, "遗物", 171, 49, 149, 33, () => InspectFieldPlayer(slot, true), BtnAlt);
             var watch = Btn("Watch", row.transform, "观战", 224, 49, 96, 33, () => WatchFieldPlayer(slot));
             watch.transform.parent.gameObject.SetActive(false);
-            TeamRows.Add(new TeamRow(row.GetComponent<Image>(), swatch, marker, name, state, san, money, deck, relics, watch));
+            var support = Btn("Support", row.transform, "支援", 258, 49, 62, 33, () =>
+            {
+                if (slot < _fieldPlayers.Count) TeamMenu.Support(_fieldPlayers[slot].Id);
+            });
+            support.transform.parent.gameObject.SetActive(false);
+            TeamRows.Add(new TeamRow(row.GetComponent<Image>(), swatch, marker, name, state, san, money, deck, relics, watch, support));
         }
         shell.SetActive(false);
     }
@@ -105,17 +110,27 @@ internal static partial class CoopUi
             Color buttonColor = canInspect && player.Connected ? BtnAlt : BtnOff;
             SetButtonColor(row.Deck, buttonColor);
             SetButtonColor(row.Relics, buttonColor);
-            bool canWatch = CoopSpectator.CanWatch(player);
-            var watchButton = row.Watch.transform.parent.gameObject;
-            if (watchButton.activeSelf != canWatch)
-            {
-                watchButton.SetActive(canWatch);
-                var deckRect = row.Deck.transform.parent.GetComponent<RectTransform>();
-                deckRect.sizeDelta = new Vector2(canWatch ? 96 : 145, 33);
-                var relicRect = row.Relics.transform.parent.GetComponent<RectTransform>();
-                relicRect.anchoredPosition = new Vector2(canWatch ? 120 : 171, -49);
-                relicRect.sizeDelta = new Vector2(canWatch ? 96 : 149, 33);
-            }
+            bool battle = CoopSession.InBattle && SceneSwitcher.Instance.CurrentSceneType == SceneType.Battle;
+            bool onMap = SceneSwitcher.Instance.CurrentSceneType == SceneType.OverWorld &&
+                !(SingletonBasePanel<GameEventPanel>.TryGetInstance(out var panel) && panel.IsVisible);
+            bool canWatch = battle && CoopSpectator.CanWatch(player);
+            bool support = battle && CoopSession.LocalDead && !local && TeamPlay.Enabled(TeamPlay.Ghost) &&
+                player.Connected && !player.Dead && !player.Won && player.InBattle;
+            bool trade = onMap && !local && player.Connected && TeamPlay.Enabled(TeamPlay.Trade) && !TeamPlay.BlocksMap;
+            bool relics = onMap && local && TeamPlay.Enabled(TeamPlay.Relics);
+            bool action = canWatch || trade || relics;
+            row.Watch.text = trade ? "交易" : relics ? TeamPlay.State.voting ? "投票" : "团队遗物" : "观战";
+            row.Watch.transform.parent.gameObject.SetActive(action);
+            row.Support.transform.parent.gameObject.SetActive(support);
+            float width = support ? 72 : action ? 96 : 147;
+            var deckRect = row.Deck.transform.parent.GetComponent<RectTransform>();
+            deckRect.sizeDelta = new Vector2(width, 33);
+            var relicRect = row.Relics.transform.parent.GetComponent<RectTransform>();
+            relicRect.anchoredPosition = new Vector2(22 + width, -49);
+            relicRect.sizeDelta = new Vector2(width, 33);
+            var actionRect = row.Watch.transform.parent.GetComponent<RectTransform>();
+            actionRect.anchoredPosition = new Vector2(support ? 172 : 224, -49);
+            actionRect.sizeDelta = new Vector2(support ? 78 : 96, 33);
         }
         _teamPanel.sizeDelta = new Vector2(TeamWidth, 58 + 90 * count);
         ApplyWindowZoom(_teamPanel, _teamZoom);
@@ -129,8 +144,15 @@ internal static partial class CoopUi
 
     private static void WatchFieldPlayer(int slot)
     {
-        if (slot < _fieldPlayers.Count)
-            CoopSpectator.Open(_fieldPlayers[slot]);
+        if (slot >= _fieldPlayers.Count) return;
+        var player = _fieldPlayers[slot];
+        if (SceneSwitcher.Instance.CurrentSceneType == SceneType.Battle) CoopSpectator.Open(player);
+        else if (player.Id == CoopRoster.SelfId)
+        {
+            if (TeamPlay.State.voting) TeamMenu.OpenVote();
+            else TeamMenu.ShowRelics();
+        }
+        else if (!TeamPlay.BlocksMap) TeamPlay.Send("invite", player.Id);
     }
 
     private static string FieldStatus(CoopPlayer player)
@@ -182,7 +204,8 @@ internal static partial class CoopUi
             if (CoopSession.PlayerReadyForTurn(player.Id)) ready++;
         }
         string turnSpeed = CoopBattleSpeed.ActiveScale is { } scale ? $"  ·  {scale:0.##}×" : "";
-        _turnText!.text = CoopSession.LocalDead ? "已阵亡 · 等待队友过关"
+        _turnText!.text = CoopSession.LocalDead && TeamPlay.Enabled(TeamPlay.Ghost) ? $"幽灵能量 {TeamPlay.Energy}/6 · 点击队友支援"
+            : CoopSession.LocalDead ? "已阵亡 · 等待队友过关"
             : CoopSession.LocalWon ? "等待全队结算"
             : MyInput.CurrentHandleName == "ExecuteBattle" ? "僵尸回合"
             : CoopSession.SyncTurn ? $"第 {CoopSession.LocalTurn + 1} 回合  ·  已结束 {ready}/{active}{turnSpeed}"
@@ -200,6 +223,11 @@ internal static partial class CoopUi
 
     private static void UpdateShortcuts()
     {
+        if (TeamMenu.Visible && _panel is { activeSelf: false })
+        {
+            if (Input.GetKeyDown(KeyCode.Escape)) TeamMenu.Build().Back();
+            return;
+        }
         if (NativeModalOpen || _keyboard != null)
             return;
         if (CoopSpectator.Visible)

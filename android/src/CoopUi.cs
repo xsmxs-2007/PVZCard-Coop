@@ -149,6 +149,7 @@ internal static partial class CoopUi
         BuildReconnectPanel();
         BuildLeaveConfirm();
         BuildSpectator();
+        BuildTeamMenu();
 
         // PC parity: the window starts closed; the "局域网联机" stone-tablet button opens it.
         SetVisible(false);
@@ -238,6 +239,7 @@ internal static partial class CoopUi
             MyInput.ReturnHandle("CoopLobby");
             _lobbyOwnsInput = false;
         }
+        if (!visible) _profilesOpen = false;
         _lobbyBackdrop?.SetActive(visible);
         _panel.SetActive(visible);
         _nextRefresh = 0f;
@@ -556,6 +558,7 @@ internal static partial class CoopUi
     {
         var players = CoopRoster.Snapshot();
         RefreshLobby(players);
+        RefreshTeamMenu();
         RefreshTeamPanel(players);
         RefreshTurnStrip(players);
         RefreshVoteTally(players);
@@ -610,7 +613,11 @@ internal static partial class CoopUi
             var (rect, action) = Clicks[i];
             if (rect == null || !rect.gameObject.activeInHierarchy)
                 continue;
-            if (CoopSpectator.Visible)
+            if (_teamShade is { activeSelf: true })
+            {
+                if (!rect.IsChildOf(_teamShade.transform)) continue;
+            }
+            else if (CoopSpectator.Visible)
             {
                 if (!rect.IsChildOf(_watchRoot!.transform))
                     continue;
@@ -633,6 +640,7 @@ internal static partial class CoopUi
             try
             {
                 action();
+                _nextRefresh = 0;
             }
             catch (Exception e)
             {
@@ -643,22 +651,28 @@ internal static partial class CoopUi
         }
     }
 
-    private enum EditField { Name, Address, Port, SaveName }
+    private enum EditField { Name, NewProfile, Address, Port, SaveName }
 
     private static void BeginEdit(EditField field)
     {
+        if ((field is EditField.Name or EditField.NewProfile) && !CanChangeProfile)
+        {
+            Toast("连接结束后可编辑档案");
+            return;
+        }
         _saveNameEditorHost = field == EditField.SaveName ? CoopRuntime.Host : null;
         var cfg = CoopPlugin.Settings;
         string value = field switch
         {
-            EditField.Name => cfg.Name,
+            EditField.Name => cfg.Profile.Name,
+            EditField.NewProfile => "",
             EditField.Address => cfg.Host,
             EditField.SaveName => _newSaveName,
             _ => cfg.Port.ToString(),
         };
         int limit = field switch
         {
-            EditField.Name => 16, EditField.Port => 5, EditField.SaveName => CoopHost.MaxSaveNameLength, _ => 64
+            EditField.Name or EditField.NewProfile => 16, EditField.Port => 5, EditField.SaveName => CoopHost.MaxSaveNameLength, _ => 64
         };
         try
         {
@@ -699,9 +713,17 @@ internal static partial class CoopUi
             return;
 
         var cfg = CoopPlugin.Settings;
-        if (_editing == EditField.Name)
-            cfg.Name = text.Length > 16 ? text[..16] : text;
-        else if (_editing == EditField.Port)
+        if (_editing is EditField.Name or EditField.NewProfile)
+        {
+            if (!CanChangeProfile || !_profilesOpen) return;
+            if (_editing == EditField.NewProfile)
+                ApplyProfileSelection(CoopPlayerProfile.Create(text, cfg.PlayerId, cfg.Name));
+            else if (cfg.Profile.Rename(text))
+                ApplyProfileSelection(cfg.Profile);
+            else Toast("无法保存玩家档案");
+            return;
+        }
+        if (_editing == EditField.Port)
         {
             if (!int.TryParse(text, out int port) || port is <= 0 or > 65535)
             {

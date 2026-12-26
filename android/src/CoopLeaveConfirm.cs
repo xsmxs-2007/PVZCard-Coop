@@ -60,6 +60,12 @@ internal static partial class CoopUi
     private static void ConfirmLeaveRoom()
     {
         CloseLeaveConfirm();
+        if (CoopRuntime.Host is { } host) host.RequestExit(LeaveConfirmedRoom);
+        else LeaveConfirmedRoom();
+    }
+
+    private static void LeaveConfirmedRoom()
+    {
         CoopPlugin.DisconnectClient();
         CoopRoster.Clear();
         if (CoopSession.RunActive)

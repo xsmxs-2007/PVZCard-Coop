@@ -20,9 +20,11 @@ internal sealed partial class CoopHost : IDisposable
     private sealed class Member(string id, string name, string identity, string token)
     {
         internal string Id = id, Name = name, Identity = identity, Token = token;
+        internal string[] ProfileKeys = CoopPlayerProfile.Keys(new[] { identity });
         internal CoopLanServer.Peer? Peer;
         internal bool Host, Ready, Busy, EventOpen, Entered, Dead, Won, MobileWaves, PirateSummons;
         internal bool CoopHeartbeat;
+        internal bool LawnEvents, VanillaRoute, TeamFeatures;
         internal float LastCoopMessage;
         internal int Scene = (int)SceneType.Start;
         internal int San, MaxSan, Money, Damage, HitSequence;
@@ -38,7 +40,8 @@ internal sealed partial class CoopHost : IDisposable
     private readonly HashSet<string> _readyForTurn = new();
     private readonly string _room;
     private float _beaconAt, _nextRoomHeartbeat, _nextTravelAt;
-    private float _nextCoopHeartbeat;
+    private float _nextCoopHeartbeat, _nextRoomUpdate;
+    private bool _roomDirty;
     private int _battle, _turn, _seed;
     private int _hostWavesFinishedBattle;
     private bool _disposed, _resultsReleased;
@@ -47,18 +50,27 @@ internal sealed partial class CoopHost : IDisposable
     private bool _toStore;
 
     internal bool Running => _seed != 0;
+    internal bool SupportsLawnEvents => CoopLawnEventBridge.Available &&
+        _members.All(member => member.Host || member.LawnEvents);
     internal string Endpoint { get; }
     private bool RoomReady => !Running && !CheckpointBusy && _members.All(p => p.Connected && (p.Host || p.Ready));
     internal bool CanStart => RoomReady && _members.Count > 1;
     internal bool CanInviteP2p => Running ? _members.Any(p => !p.Connected) : _members.Count < MaxPlayers;
     internal bool HasLivingTeammate => Connected.Any(p => !p.Host && p.Entered && !p.Dead && !p.Won);
-    internal void AttachP2p(System.IO.Stream stream) => _server.Attach(new FrameChannel(stream));
+    internal void AttachP2p(System.IO.Stream stream) => _server.Attach(new CoopFrameChannel(stream));
 
     internal CoopHost(CoopConfig config)
     {
+        TeamPlay.Rules = 0;
+        TeamPlay.Reset();
         _config = config;
         _room = config.Name + " 的房间";
-        _owner = new Member(config.PlayerId, config.Name, config.PlayerId, "") { Host = true, Ready = true };
+        var profile = config.Profile;
+        _owner = new Member(config.PlayerId, profile.Name, profile.Id, "")
+        {
+            Host = true, Ready = true,
+            ProfileKeys = CoopPlayerProfile.Keys(new[] { profile.Id, config.PlayerId }, profile.Aliases),
+        };
         _members.Add(_owner);
         Endpoint = LocalEndpoint(config.Port);
         _beacon = new UdpClient(AddressFamily.InterNetwork) { EnableBroadcast = true };
@@ -96,6 +108,7 @@ internal sealed partial class CoopHost : IDisposable
                 else Send(peer, "coopPing", null);
             }
         }
+        if (_roomDirty && now >= _nextRoomUpdate) PublishRoom();
         if (now >= _nextRoomHeartbeat)
         {
             _nextRoomHeartbeat = now + 20;
@@ -113,8 +126,12 @@ internal sealed partial class CoopHost : IDisposable
             try { _beacon.Send(packet, packet.Length, new IPEndPoint(IPAddress.Broadcast, 47777)); }
             catch (SocketException e) { CoopPlugin.Logger.LogDebug($"[coop] LAN beacon: {e.Message}"); }
         }
+        TeamPlay.TickHost(_turn);
         TickCheckpoint(now);
+        TickExit(now);
+        if (_disposed) return;
         TickEnemies(now);
+        CheckVanillaEventRoute();
         CheckVotes();
     }
 
@@ -173,6 +190,7 @@ internal sealed partial class CoopHost : IDisposable
         ["atkScale"] = _config.MonsterAtkPerPlayer,
         ["cfg"] = new JsonObject
         {
+            ["teamRules"] = TeamPlay.Rules,
             ["hp"] = true, ["buffs"] = true, ["turn"] = true, ["panels"] = true,
             ["dmg"] = true, ["leak"] = true, ["autowin"] = false,
         }
@@ -195,7 +213,7 @@ internal sealed partial class CoopHost : IDisposable
 
     private void Receive(CoopLanServer.Peer peer, string type, JsonNode? payload)
     {
-        if (_disposed || peer.Closed)
+        if (_disposed || peer.Finishing)
             return;
         var member = _members.Find(p => p.Peer == peer);
         if (member == null)
@@ -217,6 +235,11 @@ internal sealed partial class CoopHost : IDisposable
             Reject(peer, "notice", new JsonObject { ["text"] = $"联机协议需为 {CoopClient.ProtocolVersion}" });
             return;
         }
+        if (TeamPlay.Rules != 0 && !Read(hello, "teamFeaturesV1", false))
+        {
+            Reject(peer, "notice", new JsonObject { ["text"] = "房间启用了扩展玩法，请更新联机插件" });
+            return;
+        }
         if (Read(hello, "rejoin", false))
         {
             string token = Read(hello, "token", "");
@@ -232,6 +255,9 @@ internal sealed partial class CoopHost : IDisposable
             previous.MobileWaves = Read(hello, "mobileWaves", false);
             previous.PirateSummons = Read(hello, "pirateSummons", false);
             previous.CoopHeartbeat = Read(hello, "coopHeartbeat", false);
+            previous.LawnEvents = Read(hello, "lawnEventsV1", false);
+            previous.TeamFeatures = Read(hello, "teamFeaturesV1", false);
+            previous.VanillaRoute = Read(hello, "vanillaRouteV1", false);
             previous.LastCoopMessage = Time.realtimeSinceStartup;
             peer.Accepted();
             Send(peer, "welcome", Welcome(previous, true));
@@ -239,8 +265,13 @@ internal sealed partial class CoopHost : IDisposable
             {
                 var resume = _travel?.DeepClone().AsObject() ?? new JsonObject();
                 resume["seed"] = _seed;
+                resume["completedTrade"] = TeamPlay.LastExchange(previous.Id);
                 resume["mapIndex"] = CoopMap.Rogue?.CurrentMapIndex ?? 0;
                 Send(peer, "resume", resume);
+                if (TeamPlay.Rules != 0)
+                    Send(peer, "teamState", new JsonObject { ["payload"] = TeamPlay.Encode(TeamPlay.State) });
+                if (CoopSession.EventRoute is { Result: >= 0 } route)
+                    Send(peer, VanillaEventRoute.ResultMessage, VanillaEventRouteResult(route));
                 Send(peer, "resyncData", Resync());
                 if (_preview != null)
                     Send(peer, "wavePreview", _preview);
@@ -261,8 +292,11 @@ internal sealed partial class CoopHost : IDisposable
         string name = Read(hello, "name", "").Trim();
         if (name.Length == 0) name = "玩家";
         if (name.Length > 16) name = name[..16];
-        string identity = Read(hello, "checkpointIdentity", "");
-        if (identity.Length > 64) identity = "";
+        string legacy = Read(hello, "checkpointIdentity", "");
+        var aliases = (hello["profileAliases"] as JsonArray)?.OfType<JsonValue>()
+            .Select(value => value.TryGetValue<string>(out var key) ? key : "").Take(24).ToArray();
+        var keys = CoopPlayerProfile.Keys(new[] { CoopPlayerProfile.Uuid(Read(hello, "profileId", "")), legacy }, aliases);
+        string identity = keys.FirstOrDefault() ?? "";
         if (identity.Length != 0 && _members.Any(p => p.Identity == identity))
         {
             Reject(peer, "notice", new JsonObject { ["text"] = "这个玩家已在房间中" });
@@ -271,9 +305,13 @@ internal sealed partial class CoopHost : IDisposable
         var member = new Member(Guid.NewGuid().ToString("N")[..8], name, identity, Guid.NewGuid().ToString("N"))
         {
             Peer = peer,
+            ProfileKeys = keys,
             MobileWaves = Read(hello, "mobileWaves", false),
             PirateSummons = Read(hello, "pirateSummons", false),
             CoopHeartbeat = Read(hello, "coopHeartbeat", false),
+            LawnEvents = Read(hello, "lawnEventsV1", false),
+            VanillaRoute = Read(hello, "vanillaRouteV1", false),
+            TeamFeatures = Read(hello, "teamFeaturesV1", false),
             LastCoopMessage = Time.realtimeSinceStartup,
         };
         peer.Accepted();
@@ -289,6 +327,9 @@ internal sealed partial class CoopHost : IDisposable
         member.LastCoopMessage = Time.realtimeSinceStartup;
         switch (type)
         {
+            case "teamAction" when Running:
+                TeamPlay.Receive(member.Id, Read(data, "payload", ""));
+                return;
             case "scene":
                 member.Scene = Read(data, "scene", (int)SceneType.Start);
                 member.Busy = Read(data, "busy", false);
@@ -313,6 +354,11 @@ internal sealed partial class CoopHost : IDisposable
             case "damage" when Running:
                 member.Damage = Read(data, "total", 0);
                 break;
+            case VanillaEventRoute.VoteMessage when Running && CoopSession.EventRoute is { } route &&
+                Read(data, "battleId", 0) == route.BattleId:
+                route.Vote(member.Id, Read(data, "choice", -1));
+                CheckVanillaEventRoute();
+                return;
             case "vote" when Running && _saving == null && IsOnMap(member):
                 member.Layer = Read(data, "layer", -1);
                 member.Node = Read(data, "node", -1);
@@ -400,7 +446,8 @@ internal sealed partial class CoopHost : IDisposable
             default:
                 return;
         }
-        PublishRoom();
+        if (type is "scene" or "san" or "damage") _roomDirty = true;
+        else PublishRoom();
     }
 
     private void Relay(Member from, string type, JsonObject data, string target)
@@ -417,18 +464,20 @@ internal sealed partial class CoopHost : IDisposable
     }
 
     private bool InCurrentBattle(JsonObject data) => _battle > 0 && Read(data, "battleId", 0) == _battle;
-    private static bool IsOnMap(Member p) => p.Scene == (int)SceneType.OverWorld && !p.EventOpen && !p.Busy;
+    private static bool IsOnMap(Member p) => p.Scene == (int)SceneType.OverWorld &&
+        !TeamPlay.BlocksMap && !p.EventOpen && !p.Busy && CoopSession.EventRoute is not { Applied: false };
     private IEnumerable<Member> Connected => _members.Where(p => p.Connected);
 
     private void CheckVotes()
     {
-        if (!Running || _saving != null || Time.realtimeSinceStartup < _nextTravelAt ||
+        if (!Running || _saving != null || _afterExitSave != null || Time.realtimeSinceStartup < _nextTravelAt ||
             _owner.Layer < 0 || _owner.Node < 0 ||
             Connected.Any(p => !IsOnMap(p) || p.Layer != _owner.Layer || p.Node != _owner.Node))
             return;
         if (SceneSwitcher.Instance is not { IsSwitching: false, CurrentSceneType: SceneType.OverWorld } ||
             CoopMap.Rogue is not { } rogue)
             return;
+        if (SaveBeforeTravel()) return;
         var layers = rogue.mapManager?.GetMap()?.GetLayerList();
         int layer = _owner.Layer, index = _owner.Node;
         MapNode? node = layers != null && layer < layers.Count ? layers[layer].GetNodeByNodeIndex(index) : null;
@@ -450,13 +499,32 @@ internal sealed partial class CoopHost : IDisposable
             ["battleSeed"] = System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue),
             ["players"] = Connected.Count()
         };
+        TeamPlay.Travel(_battle, node.nodeType is MapNodeType.HardFight or MapNodeType.Boss);
         DeliverLocal("travel", _travel);
         _travel["config"] = CoopSession.LastBattleConfig;
         _travel["event"] = _event;
+        if (_event == VanillaEventRoute.EventId && _members.All(member => member.Host || member.VanillaRoute))
+        {
+            CoopSession.EventRoute = new VanillaEventRoute(_battle) { TravelApplied = true };
+            _travel["vanillaRoute"] = true;
+        }
         _travel["toStore"] = _toStore;
         Broadcast("travel", _travel, false);
         PublishRoom();
     }
+
+    private void CheckVanillaEventRoute()
+    {
+        if (!Running || CoopSession.EventRoute is not { } route ||
+            !route.Resolve(Connected.Select(member => member.Id), _owner.Id))
+            return;
+        route.ApplyResult();
+        Broadcast(VanillaEventRoute.ResultMessage, VanillaEventRouteResult(route), false);
+        CoopPlugin.Logger.LogInfo($"[coop] vanilla signpost route resolved battle={route.BattleId} choice={route.Result}");
+    }
+
+    private static JsonObject VanillaEventRouteResult(VanillaEventRoute route) =>
+        new() { ["battleId"] = route.BattleId, ["choice"] = route.Result };
 
     internal void CaptureEvent(string id) { if (CoopMap.ApplyingTravel) _event = id; }
     internal void CaptureEventRoute(bool toStore) { if (CoopMap.ApplyingTravel) _toStore = toStore; }
@@ -478,6 +546,8 @@ internal sealed partial class CoopHost : IDisposable
     private JsonObject TurnState() => new()
     {
         ["battleId"] = _battle, ["turn"] = _turn,
+        ["throughTurn"] = _turn - 1,
+        ["resultsReleased"] = _resultsReleased,
         ["ready"] = JsonSerializer.SerializeToNode(_readyForTurn)
     };
 
@@ -525,7 +595,7 @@ internal sealed partial class CoopHost : IDisposable
             ResetBattle();
             Broadcast("runOver", new JsonObject { ["reason"] = "all_dead" }, true);
         }
-        else if (Connected.Any(p => p.Won) && Connected.All(p => p.Won || p.Dead))
+        else if (Connected.Any(p => p.Won) && (CoopSession.LastBattleConfig == "boss_1" || Connected.All(p => p.Won || p.Dead)))
         {
             _resultsReleased = true;
             Broadcast("allWon", new JsonObject { ["battleId"] = _battle }, true);
@@ -566,7 +636,13 @@ internal sealed partial class CoopHost : IDisposable
         PublishRoom();
     }
 
-    private void PublishRoom() => Broadcast("room", RoomState(), true);
+    private void PublishRoom()
+    {
+        _roomDirty = false;
+        _nextRoomUpdate = Time.realtimeSinceStartup + .12f;
+        _nextRoomHeartbeat = Time.realtimeSinceStartup + 20f;
+        Broadcast("room", RoomState(), true);
+    }
 
     private void Deliver(Member member, string type, JsonObject? payload)
     {
@@ -580,23 +656,29 @@ internal sealed partial class CoopHost : IDisposable
 
     private void Broadcast(string type, JsonObject? payload, bool local)
     {
-        var frame = Encode(type, payload);
-        foreach (var member in _members)
-            member.Peer?.Send(frame);
+        if (_members.Any(member => member.Peer is { Closed: false }))
+        {
+            var frame = Encode(type, payload);
+            foreach (var member in _members)
+                member.Peer?.Send(frame);
+        }
         if (local)
             DeliverLocal(type, payload);
     }
 
-    private static string Encode(string type, JsonObject? payload) =>
-        JsonSerializer.Serialize(new { t = type, d = payload });
-    private static void Send(CoopLanServer.Peer peer, string type, JsonObject? data) =>
-        peer.Send(Encode(type, data), spectatorState: type == "watchState");
+    private static CoopFrame Encode(string type, JsonObject? payload) =>
+        CoopFrame.Encode(JsonSerializer.Serialize(new { t = type, d = payload }));
 
-    private static void Reject(CoopLanServer.Peer peer, string type, JsonObject? data)
+    private static void Send(CoopLanServer.Peer peer, string type, JsonObject? data)
     {
-        Send(peer, type, data);
-        peer.Finish();
+        string? route = data != null && CoopMessagePump.IsReplaceableSnapshot(type, data["description"] is JsonObject)
+            ? CoopMessagePump.SnapshotRoute(Read(data, "from", ""), Read(data, "to", ""))
+            : null;
+        peer.Send(Encode(type, data), route);
     }
+
+    private static void Reject(CoopLanServer.Peer peer, string type, JsonObject? data) =>
+        peer.Finish(Encode(type, data));
 
     internal static T Read<T>(JsonObject data, string key, T fallback) =>
         data[key] is JsonValue value && value.TryGetValue<T>(out var parsed) && parsed is not null ? parsed : fallback;
@@ -625,10 +707,7 @@ internal sealed partial class CoopHost : IDisposable
         _disposed = true;
         if (Running)
             foreach (var member in Connected.Where(p => !p.Host))
-            {
-                Send(member.Peer!, "runOver", new JsonObject { ["reason"] = "host_left" });
-                member.Peer!.Finish();
-            }
+                member.Peer!.Finish(Encode("runOver", new JsonObject { ["reason"] = "host_left" }));
         _server.Dispose();
         _beacon.Dispose();
     }

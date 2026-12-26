@@ -34,12 +34,12 @@ public static partial class CoopUI
             {
                 CoopSpectator.Close();
                 CloseDeckWindow();
-                playerName = CoopConfig.Current.name;
                 directIP ??= CoopConfig.Current.lastIp;
                 CoopSession.I.Discovery.StartListener();
             }
             else
             {
+                CloseProfilePicker();
                 confirmLeave = false;
                 p2pPanel = false;
                 if (CoopSession.I.HasPendingLoad) CoopSession.I.CancelPendingLoad();
@@ -51,7 +51,7 @@ public static partial class CoopUI
     private static bool NativeModalOpen => SettingsOpen ||
         (SingletonBasePanel<UICardDisplayManager>.TryGetInstance(out var cards) && cards.IsVisible) ||
         (SingletonBasePanel<DrawBroadPanel>.TryGetInstance(out var drawing) && drawing.IsVisible);
-    public static bool BlocksInput => NativeModalOpen || CoopSpectator.Visible || LobbyOpen ||
+    public static bool BlocksInput => TeamMenu.Visible || NativeModalOpen || CoopSpectator.Visible || LobbyOpen ||
         CoopSession.I.Reconnecting || CoopSession.I.RunOverVisible;
     internal static bool BlocksPointer
     {
@@ -100,6 +100,11 @@ public static partial class CoopUI
         if (NativeModalOpen)
         {
             if (!SettingsOpen && coopDeck != null && Input.GetKeyDown(KeyCode.Escape)) CloseDeckWindow();
+            return;
+        }
+        if (TeamMenu.Visible && !LobbyOpen)
+        {
+            if (Input.GetKeyDown(KeyCode.Escape)) TeamMenu.Build().Back();
             return;
         }
         if (Input.GetKeyDown(KeyCode.F8)) LobbyOpen = !LobbyOpen;
@@ -170,6 +175,7 @@ public static partial class CoopUI
             }
             finally { GUI.enabled = interactive; }
             if (inMap && !BlocksInput) DrawVoteMarkers();
+            if (TeamMenu.Visible && !LobbyOpen && !session.Reconnecting && (battle || inMap)) DrawTeamMenu();
             if (LobbyOpen && !p2pPanel) DrawLobby(session);
             if ((session.Reconnecting || session.RunOverVisible) && !p2pPanel) DrawConnectionStatus(session);
             if (p2pPanel && (LobbyOpen || session.Reconnecting)) DrawP2pPanel(session);

@@ -19,6 +19,10 @@ internal sealed class GameBridge : ICoopGameBridge
                 CoopSession.OnWelcome(data);
                 break;
 
+            case "saveFile":
+                CoopSession.OnDesktopSavePart(data);
+                break;
+
             case "startRun":
                 CoopSession.OnStartRun(data);
                 break;
@@ -61,6 +65,19 @@ internal sealed class GameBridge : ICoopGameBridge
 
             case "travel":
                 CoopSession.OnTravel(data);
+                break;
+
+            case "teamState":
+                TeamPlay.ReceiveState(data?["payload"]?.GetValue<string>() ?? "");
+                break;
+
+            case "teamGift" when data is JsonObject gift:
+                TeamPlay.ReceiveGift(CoopHost.Read(gift, "battle", -1), CoopHost.Read(gift, "receipt", ""),
+                    CoopHost.Read(gift, "choice", -1));
+                break;
+
+            case VanillaEventRoute.ResultMessage:
+                CoopSession.OnVanillaEventRouteResult(data);
                 break;
 
             case "turnExecute":

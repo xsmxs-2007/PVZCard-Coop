@@ -9,6 +9,14 @@ public class PlayerState
 
 	public string name;
 
+	[Newtonsoft.Json.JsonIgnore] internal string profileId;
+	[Newtonsoft.Json.JsonIgnore] internal bool legacyNameMatch = true;
+	[Newtonsoft.Json.JsonIgnore] internal string[] profileKeys;
+	[Newtonsoft.Json.JsonIgnore] internal bool androidSave;
+	[Newtonsoft.Json.JsonIgnore] internal bool lawnEvents;
+	[Newtonsoft.Json.JsonIgnore] internal bool vanillaRoute;
+	[Newtonsoft.Json.JsonIgnore] internal bool teamFeatures;
+
 	public bool host;
 
 	public bool ready;
